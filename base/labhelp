@@ -16,15 +16,14 @@ cat <<EOF
     Follow this week's guide:   labs/week<N>/LAB-GUIDE.md
     It names your targets and walks each step. Do the work here, in this shell.
 
-  TOOLS ON THIS BOX  (a few of the ones you'll reach for)
+  TOOLS ON THIS BOX  (all preinstalled in the shared base image)
     nmap       port & service scanning        curl / wget   HTTP requests
     hydra      online password guessing       john          offline cracking
     sqlmap     SQL injection                   ssh           logins & tunnels
     gobuster   content / directory discovery   nikto         web-server scan
-
-  SOME WEEKS ADD MORE
-    gdb          week 10 (exploit development) installs it
-    proxychains  week 9 (pivoting) installs it for tunnelled scans
+    ldapsearch / smbclient / mysql / snmpwalk  enum4linux    enumeration
+    gdb / pwntools / ROPgadget                 tshark         exploit & traffic
+    jq / sshpass / proxychains                 python3        scripting
 
   Not sure what a tool does?  try  <tool> --help  or  man <tool>.
   Type  exit  to return to the lab launcher.
