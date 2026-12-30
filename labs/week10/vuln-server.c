@@ -21,10 +21,26 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+
+/*
+ * Intentional `jmp *%esp` gadget for the Week 10 exercise (never called by the
+ * program itself). Current gcc/glibc builds do not leave a usable jmp-esp in
+ * the normal code, so this tiny gadget makes the classic non-PIE technique
+ * work exactly as the guide describes: overwrite EIP with this address and
+ * ESP points at the shellcode placed right after the saved return address.
+ */
+__asm__(
+    ".text\n"
+    ".globl jmp_esp_gadget\n"
+    ".type jmp_esp_gadget, @function\n"
+    "jmp_esp_gadget:\n"
+    "    jmp *%esp\n"
+);
 
 #define PORT      4444            /* listens here; host maps 24444 -> 4444      */
 #define BUFSIZE   64              /* the overflow target — a small stack buffer */
@@ -39,14 +55,21 @@
  */
 static char g_user[64];
 static char g_input[2048];
+static int  g_client = -1;        /* socket of the connection being handled */
 
 /*
- * Hidden admin path. Reachable two ways:
+ * Hidden admin path ("win" function). Reachable two ways:
  *   1) the correct password (the legit route), or
  *   2) a ret2win exploit that overwrites EIP with &secret_menu (the easy-mode
  *      exploit — no shellcode required, just jump here).
+ *
+ * It deliberately takes no arguments: it uses g_client (set by handle_client),
+ * so jumping straight to secret_menu via a return-address overwrite still
+ * sends the flag to the current client.
  */
-void secret_menu(int c) {
+void secret_menu(void) {
+    int c = g_client;
+    if (c < 0) return;
     const char *msg =
         "\n[*] SECRET MENU unlocked!\n"
         "    Flag: BOF{w3lc0me_t0_th3_s3cr3t_m3nu}\n"
@@ -71,6 +94,7 @@ static ssize_t recv_line(int c, char *dst, size_t maxlen) {
 /* Vulnerable per-connection handler (one connection at a time). */
 static void handle_client(int c) {
     char buf[BUFSIZE];                 /* <-- the stack buffer we overflow */
+    g_client = c;                      /* used by secret_menu() */
 
     send(c, "BOF-LAB login\nUsername: ", 24, 0);
     recv_line(c, g_user, sizeof(g_user));   /* safe: bounded by sizeof */
@@ -84,7 +108,7 @@ static void handle_client(int c) {
     strcpy(buf, g_input);
 
     if (strcmp(buf, SECRET_PW) == 0) {
-        secret_menu(c);
+        secret_menu();
         send(c, "Access granted.\n", 16, 0);
     } else {
         send(c, "Access denied.\n", 15, 0);
@@ -93,6 +117,10 @@ static void handle_client(int c) {
 }
 
 int main(void) {
+    /* A probing client that disconnects while the server writes a prompt must
+     * not kill the service with SIGPIPE (ignore it; send() just returns EPIPE). */
+    signal(SIGPIPE, SIG_IGN);
+
     int s = socket(AF_INET, SOCK_STREAM, 0);
     int on = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
