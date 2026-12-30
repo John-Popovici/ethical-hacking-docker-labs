@@ -1,16 +1,16 @@
 #!/bin/bash
+# Week 6 — deterministic helper that regenerates the tracked wordlists/hashes
+# and helper scripts. It needs no network access; the committed files are
+# already ready to use.
+set -euo pipefail
+cd "$(dirname "$0")"
 
 echo "==================================="
 echo "Password Cracking Lab Setup"
 echo "==================================="
 
-# Create necessary directories
 mkdir -p wordlists hashes scripts
 
-# Create sample hash files
-echo "Creating sample hash files..."
-
-# MD5 hashes
 cat > hashes/easy-md5.txt << 'EOF'
 5f4dcc3b5aa765d61d8327deb882cf99
 e10adc3949ba59abbe56e057f20f883e
@@ -18,21 +18,18 @@ e10adc3949ba59abbe56e057f20f883e
 d8578edf8458ce06fbc5bb76a58c5ca4
 EOF
 
-# SHA256 hashes
 cat > hashes/medium-sha256.txt << 'EOF'
 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8
+ef92b778bafe771e89245b89ecbc08a44a4e166c06659911881f383d4473e94f
 65e84be33532fb784c48129675f9eff3a682b27168c0ea744b2cf58ee02337c5
-a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3
 EOF
 
-# Create John the Ripper format hashes
 cat > hashes/john-format.txt << 'EOF'
 admin:5f4dcc3b5aa765d61d8327deb882cf99
 user1:e10adc3949ba59abbe56e057f20f883e
 guest:25d55ad283aa400af464c76d713c07ad
 EOF
 
-# Create a basic wordlist
 cat > wordlists/basic.txt << 'EOF'
 password
 123456
@@ -46,7 +43,6 @@ monkey
 dragon
 EOF
 
-# Create a custom wordlist for the lab
 cat > wordlists/lab-wordlist.txt << 'EOF'
 password
 password123
@@ -70,29 +66,52 @@ sunshine
 princess
 EOF
 
-# Download rockyou wordlist (small version for lab)
-echo "Downloading small rockyou wordlist..."
-wget -q -O wordlists/rockyou-small.txt https://raw.githubusercontent.com/zacheller/rockyou/master/rockyou-top1000.txt 2>/dev/null || echo "Note: Could not download rockyou sample. Using local wordlists only."
+# Small offline rockyou-style sample (top common passwords). Replaces the old
+# network fetch, which left an empty 0-byte file in the repo.
+cat > wordlists/rockyou-small.txt << 'EOF'
+123456
+123456789
+qwerty
+password
+12345
+12345678
+111111
+1234567
+123123
+qwerty123
+1q2w3e4r
+admin
+654321
+555555
+lovely
+7777777
+welcome
+888888
+princess
+dragon
+password1
+123qwe
+123abc
+666666
+letmein
+monkey
+EOF
 
-# Create helper scripts
 cat > scripts/hash-identifier.py << 'EOF'
 #!/usr/bin/env python3
 import sys
-import hashlib
 
 def identify_hash(hash_string):
-    hash_len = len(hash_string)
-    
-    if hash_len == 32:
+    n = len(hash_string)
+    if n == 32:
         return "Likely MD5 (32 characters)"
-    elif hash_len == 40:
+    if n == 40:
         return "Likely SHA-1 (40 characters)"
-    elif hash_len == 64:
+    if n == 64:
         return "Likely SHA-256 (64 characters)"
-    elif hash_len == 128:
+    if n == 128:
         return "Likely SHA-512 (128 characters)"
-    else:
-        return f"Unknown hash type (length: {hash_len})"
+    return f"Unknown hash type (length: {n})"
 
 if len(sys.argv) > 1:
     print(f"Hash: {sys.argv[1]}")
@@ -101,7 +120,6 @@ else:
     print("Usage: python3 hash-identifier.py <hash>")
 EOF
 
-# Create password generator script
 cat > scripts/password-gen.py << 'EOF'
 #!/usr/bin/env python3
 import hashlib
@@ -119,15 +137,4 @@ EOF
 
 chmod +x scripts/*.py
 
-echo ""
-echo "Setup complete! Directories created:"
-echo "  - wordlists/ : Contains password wordlists"
-echo "  - hashes/    : Contains sample hash files"
-echo "  - scripts/   : Contains helper Python scripts"
-echo ""
-echo "To start the lab:"
-echo "  1. Run: ./start.sh   (or from this folder: docker compose up -d / podman compose up -d)"
-echo "  2. Enter container: docker exec -it password-cracking-lab sh  (or podman exec -it ...)"
-echo "  3. Start cracking!"
-echo ""
-echo "==================================="
+echo "Setup complete (offline). Start with ./start.sh or: docker compose up -d"
