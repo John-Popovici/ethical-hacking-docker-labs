@@ -1,408 +1,243 @@
-# Week 4: Nmap Scanning & Scan Reporting
+# Week 4 Study Guide — Nmap Scanning & Scan Reporting (full answers)
 
----
+## 1. What this lab is
 
-## **Before We Start (5 minutes)**
+Nmap discovers hosts, ports, services, versions and operating-system hints.
+This lab runs five targets on an isolated Docker network `172.21.0.0/24`, then
+asks you to save scan output and turn it into a one-page engagement scan
+report (the close-out deliverable).
 
-### **Important Rules**
-✅ **DO:** Only scan the lab network `172.21.0.0/24`
-✅ **DO:** Save your scan output — it becomes your report
-✅ **DO:** Ask for help if a command errors
-✅ **DO:** Work with a partner if you want
-❌ **DON'T:** Point nmap at any real or public IP
-❌ **DON'T:** Try to log in to or exploit the targets — discovery only
-❌ **DON'T:** Run a scan you were not given permission to run
+**Launch:** `./start.sh` (choose 4), `LAB_WEEK=4 ./start.sh`, or
+`make run-week4`; enter `week4-attacker` with `docker exec -it week4-attacker bash`
+(or `connect`). Only one lab runs at a time.
 
-### **Quick Setup**
-```bash
-# Step 1: Build the base image (from repo root, once)
-make build-base
+### Target map
+| Hostname | IP | Expected service | Host port |
+|---|---|---|---|
+| attacker | `172.21.0.5` | Kali (you) | — |
+| web | `172.21.0.10` | Apache httpd (`WebServer` page) | `localhost:14080` |
+| ssh-target | `172.21.0.11` | OpenSSH (guest:guest123) | `localhost:14022` |
+| mysql-target | `172.21.0.12` | MySQL 8 (`scandb`) | `localhost:13306` |
+| redis-target | `172.21.0.13` | Redis 7 | `localhost:16379` |
+| silent-host | `172.21.0.14` | none (answers ICMP only) | — |
 
-# Step 2: Start the lab
-cd labs/week4
-docker compose up -d
-
-# Step 3: Wait ~30s for mysql/ssh to finish starting, then enter the attacker
-docker exec -it week4-attacker bash
-
-# Step 4: Confirm nmap works
-nmap --version
-```
-
-**Check:** Do you see the nmap version banner? ✓ Yes ✓ No
-
-**Your target map:**
-| Hostname      | IP            | Expected service |
-|---------------|---------------|------------------|
-| web           | 172.21.0.10   | Apache httpd     |
-| ssh-target    | 172.21.0.11   | OpenSSH          |
-| mysql-target  | 172.21.0.12   | MySQL            |
-| redis-target  | 172.21.0.13   | Redis            |
-| silent-host   | 172.21.0.14   | (none)           |
-
----
-
-## **Part 1: Host Discovery (10 minutes)**
-
-### **Exercise 1.1: Who is alive?**
-A "ping sweep" finds live hosts without scanning their ports.
+## 2. Host discovery
 
 ```bash
-# -s{n} = "skip port scan", just discover hosts
 nmap -sn 172.21.0.0/24
 ```
+**Answers:** the five targets `.10`–`.14`, plus the Docker gateway `.1` and
+your own attacker container `.5`, respond. `silent-host` `.14` is **Up** even
+though it has no open ports: host discovery uses ARP/ICMP/TCP probes, not a
+port scan. A port-only scan would show nothing useful for `.14` — but the host
+exists and belongs in the report's asset inventory and scope.
 
-**List every host nmap reports as "Up":**
+**Why it matters for an engagement report:** you must account for live hosts
+even when no service is found (asset inventory/attack surface); an "empty" host
+could still be an internal appliance, a future target, or an indicator you
+missed a service.
 
-| IP | Hostname (if shown) | Up? (✓/✗) |
-|----|---------------------|-----------|
-| 172.21.0.5  | attacker     |   |
-| 172.21.0.10 | web          |   |
-| 172.21.0.11 | ssh-target   |   |
-| 172.21.0.12 | mysql-target |   |
-| 172.21.0.13 | redis-target |   |
-| 172.21.0.14 | silent-host  |   |
-
-### **Exercise 1.2: The silent host**
-`silent-host` exposes **no** open ports, yet it should still appear as **Up**.
-
-**Question:** If a host answers ICMP but has no open ports, would a port-only scan
-show it as useful? (Circle one)
-- YES — open ports everywhere
-- NO — "host up" but nothing to report
-
-**Why does this matter for an engagement report?**
-_________________________
-
----
-
-## **Part 2: Port Scan Types (15 minutes)**
-
-### **Exercise 2.1: TCP SYN scan (-sS)**
-The SYN ("half-open") scan is nmap's default when you have privilege.
+## 3. Port scan types
 
 ```bash
-# Scan the 5 targets (note the - syntax means a range)
-nmap -sS 172.21.0.10-14
+nmap -sS 172.21.0.10-14     # SYN / half-open scan (needs raw sockets/root or caps)
+nmap -sT 172.21.0.10-14     # TCP connect() scan (works as normal user)
 ```
+**Open ports found:**
+| Host | Open port(s) | Service |
+|---|---|---|
+| web `.10` | 80/tcp | http |
+| ssh-target `.11` | 22/tcp | ssh |
+| mysql-target `.12` | 3306/tcp | mysql |
+| redis-target `.13` | 6379/tcp | redis |
+| silent-host `.14` | none | — |
 
-**Fill in the open ports nmap found:**
+**Are results the same as `-sS`?** **Yes**, same open ports/findings. `-sT`
+usually takes slightly longer and is noisier because it completes the TCP
+handshake and applications may log a normal connection; `-sS` sends SYN, waits
+for SYN/ACK, then resets before completion (half-open), so it is stealthier and
+faster but needs raw sockets / elevated capabilities. Our attacker container
+has `NET_ADMIN` (and the Kali `nmap` binary's capabilities) so both work.
 
-| Host          | Open port(s) | Service |
-|---------------|--------------|---------|
-| web           |              |         |
-| ssh-target    |              |         |
-| mysql-target  |              |         |
-| redis-target  |              |         |
-| silent-host   |              |         |
+**Why does `-sS` need privilege?** **B — it crafts raw SYN packets, which need
+root/raw sockets** (not because it logs in, is illegal, or uses more bandwidth).
 
-### **Exercise 2.2: TCP connect scan (-sT)**
+## 4. Service and version detection
+
 ```bash
-# -sT uses the normal connect() call — no raw sockets needed
-nmap -sT 172.21.0.10-14
-```
-
-**Are the results the same as -sS?** ✓ Yes ✓ No
-
-**Difference you noticed (speed / output):** ______________
-
-### **Exercise 2.3: Why does -sS need privilege?**
-Circle the best answer:
-- A) Because it logs in to the target
-- B) Because it crafts raw SYN packets, which need root/raw sockets
-- C) Because it is illegal for normal users
-- D) Because it uses more bandwidth
-
-Our attacker runs with `cap_add: NET_ADMIN`, which is why `-sS` works here.
-
----
-
-## **Part 3: Service & Version Detection (15 minutes)**
-
-### **Exercise 3.1: Fingerprint the services**
-```bash
-# -sV probes open ports to identify the product + version
 nmap -sV 172.21.0.10-14
+curl -s http://web
 ```
+**Answers (the exact patch versions depend on the pinned images; the products
+and reported versions look like):**
 
-**Fill in what nmap reports:**
+| Host | Port | Service | Product | Version |
+|---|---|---|---|---|
+| web | 80 | http | Apache httpd | 2.4.71 `(Unix)` |
+| ssh-target | 22 | ssh | OpenSSH | 8.9p1 `Ubuntu 3ubuntu0.18` |
+| mysql-target | 3306 | mysql | MySQL | 8.0.43 |
+| redis-target | 6379 | redis | Redis key-value store | 7.4.12 |
 
-| Host          | Port | Service | Product | Version |
-|---------------|------|---------|---------|---------|
-| web           | 80   | http    |         |         |
-| ssh-target    | 22   | ssh     |         |         |
-| mysql-target  | 3306 | mysql   |         |         |
-| redis-target  | 6379 | redis   |         |         |
+**Web banner `<h1>`:** read `labs/week4/web-content/index.html` — it displays
+**`WebServer`** (inside `<h1><span class="tag">WebServer</span></h1>`), an
+Apache httpd banner page. Yes, `-sV` also surfaces HTTP server/product info
+(`Apache httpd 2.4.71 (Unix)`) from the banner; banners can be changed/hidden,
+so version detection combines multiple probes.
 
-### **Exercise 3.2: Spot the banner**
-Open the web banner in the attacker's browser / curl:
+## 5. OS detection
+
 ```bash
-curl http://web
-```
-**What banner word appears in the `<h1>`?** ______________
-
-**Did `-sV` also surface that banner text?** ✓ Yes ✓ No
-
----
-
-## **Part 4: OS Detection (10 minutes)**
-
-### **Exercise 4.1: Guess the operating system**
-```bash
-# -O fingerprints the TCP/IP stack to guess the OS (needs root)
 nmap -O 172.21.0.10-14
 ```
+**Answers:** Nmap fingerprints the TCP/IP stack. Inside Docker, OS detection is
+not very discriminating and may report generic Linux/Unix (or fail to guess
+with high confidence) because all containers share the host kernel and many
+network-stack traits. Treat OS guesses as hints with confidence percentages,
+not facts:
+- `web`, `ssh-target`, `mysql-target`, `redis-target`, `silent-host` are Linux
+  containers (images `httpd:2.4`, `ubuntu:22.04`, `mysql:8.0.43`, `redis:7`,
+  `alpine:3.22`).
+- `nmap -O` needs raw socket privileges; if it fails, ensure the attacker has
+  `NET_ADMIN`/raw capability or run a `-sT`/service scan without `-O`.
+- `nmap -sS -sV -O 172.21.0.10-14` combining flags does **not** change the
+  open-port/service findings (it adds OS guesses).
 
-**Write nmap's OS guess and confidence for each host:**
+## 6. NSE scripts
 
-| Host          | OS nmap guessed | Confidence |
-|---------------|-----------------|------------|
-| web (httpd)   |                 |            |
-| ssh-target    |                 |            |
-| mysql-target  |                 |            |
-| redis-target  |                 |            |
-| silent-host   |                 |            |
-
-> `silent-host` is Alpine Linux and `ssh-target` is Ubuntu 22.04. How close was nmap?
-
-### **Exercise 4.2: All-in-one scan**
-Combine detection in one command (this is what pros run):
 ```bash
-nmap -sS -sV -O 172.21.0.10-14
-```
-
-**Did combining flags change the findings?** ✓ Yes ✓ No
-
----
-
-## **Part 5: NSE Scripts (15 minutes)**
-
-The Nmap Scripting Engine (NSE) runs small safe checks against discovered services.
-
-### **Exercise 5.1: Default scripts (-sC)**
-```bash
-# -sC runs the "default" safe script set
 nmap -sC 172.21.0.10-14
-```
-
-**Did -sC reveal any extra info (e.g. SSH host key, http title)?** ______________
-
-### **Exercise 5.2: Targeted scripts**
-```bash
-# MySQL — does the root account have a blank password? (it won't here)
 nmap --script mysql-empty-password 172.21.0.12
-
-# Redis — pull server info
 nmap --script redis-info 172.21.0.13
-
-# SSH — show host key + allowed auth methods
 nmap --script ssh-hostkey,ssh-auth-methods 172.21.0.11
 ```
+**Full answers / expected output:**
+- **`mysql-empty-password`:** no vulnerable/empty root password found here —
+  the MySQL root password is set (`sc@nlab`), so the script does not report an
+  empty password. (This is a negative result; report it as tested/not
+  vulnerable.)
+- **`redis-info`:** reports Redis `Version: 7.4.12`, OS Linux, architecture 64
+  bits, `Role: master`, connected clients 1, bind addresses `*` (exposed), PID 1,
+  and memory/CPU counters.
+- **`ssh-auth-methods`:** OpenSSH server allows **`publickey`** and
+  **`password`** authentication; `ssh-hostkey` reveals SSH host key
+  fingerprints/types.
+- **`-sC` default scripts** reveal things like HTTP title/headers, SSH host
+  keys and `ssh2-enum-algos`, MySQL/Redis info where applicable; they add
+  detail but do not change which ports are open.
+- `vulners` / `smb-os-discovery` are canonical examples in the original
+  exercise, but `vulners` needs internet access to look up CVEs; the offline
+  scripts above are the graded activity.
 
-**mysql-empty-password result:** ______________
-**redis-info: redis_version reported:** ______________
-**ssh-auth-methods: what methods are allowed?** ______________
-
-> The contract's classic examples also include `--script vulners,smb-os-discovery`.
-> `vulners` needs internet access to fetch data, so it is optional here — your offline
-> scripts above are the graded activity.
-
----
-
-## **Part 6: Timing & Stealth (15 minutes)**
-
-### **Exercise 6.1: Compare timing templates**
-Run the same scan at two different speeds and time them:
+## 7. Timing and stealth
 
 ```bash
-# Paranoid — slow, one probe, long waits (you can Ctrl-C early)
 time nmap -T0 -p 22,80,3306,6379 172.21.0.10
-
-# Aggressive — fast default for pros
 time nmap -T4 -p 22,80,3306,6379 172.21.0.10
-```
-
-**Fill in the stealth-vs-noisy comparison table:**
-
-| Option | Speed | Stealth (low=quiet, high=loud) | Logged by target? | Best use |
-|--------|-------|--------------------------------|-------------------|----------|
-| `-T0` (Paranoid) |       |                                |                   |          |
-| `-T2` (Polite)   |       |                                |                   |          |
-| `-T4` (Aggressive)|      |                                |                   |          |
-| `-f` (fragments) |       |                                |                   |          |
-
-### **Exercise 6.2: Packet fragmentation**
-```bash
-# -f splits probes into small fragments to evade simple IDS signatures
 nmap -f 172.21.0.10
 ```
+**Comparison table (full answers):**
 
-**Did `-f` change the results vs a plain scan?** ✓ Yes ✓ No
+| Option | Speed | Stealth (low=quiet, high=loud) | Logged by target? | Best use |
+|---|---|---|---|---|
+| `-T0` Paranoid | very slow (one probe, long delays) | highest | unlikely | IDS evasion, very fragile networks (not practical for large scans) |
+| `-T2` Polite | slow | high | less likely | low-bandwidth/production-sensitive hosts |
+| `-T4` Aggressive | fast (default for pros on reliable LANs) | low | almost certainly | normal lab/client LAN scans |
+| `-f` fragments | somewhat slower | moderate/higher | may evade naive signature IDS, still logged at higher layers | testing IDS/firewall fragmentation handling |
 
-**Circle the trade-off of `-f`:**
-- A) Faster + louder
-- B) Slower + quieter / evades naive IDS
-- C) Finds more ports
-- D) No real effect
+**Did `-f` change results vs plain scan?** **No** — fragmentation changes
+packet sizing, not whether ports are open; it may bypass simple packet
+signature filters but is not a magic stealth switch. Trade-off of `-f`:
+**B — slower + quieter/evades naive IDS** (and can break on some hosts/firewalls).
 
----
+## 8. Saving output and producing the report
 
-## **Part 7: Saving Output & The Scan Report (20 minutes)**
-
-### **Exercise 7.1: Save in every format**
 ```bash
-# -oA writes normal + XML + grepable files at once (best practice)
+# all three formats in one shot:
 nmap -sS -sV -O -oA week4-scan 172.21.0.0/24
-
-# Individual formats
-nmap -sV -oN week4-normal.txt 172.21.0.0/24   # human-readable report
-nmap -sV -oX week4-scan.xml   172.21.0.0/24   # machine-readable
-nmap -sV -oG week4-grep.txt   172.21.0.0/24   # one line per host
+nmap -sV -oN week4-normal.txt 172.21.0.0/24
+nmap -sV -oX week4-scan.xml   172.21.0.0/24
+nmap -sV -oG week4-grep.txt   172.21.0.0/24
 ```
+**Flag-to-format matching (answers):**
+| Flag | Format |
+|---|---|
+| `-oN` | normal human-readable text |
+| `-oX` | XML |
+| `-oG` | grepable (one line per host) |
+| `-oA` | all three at once (basename) |
 
-**Match the flag to its format (draw a line / fill the letter):**
-| Flag  | Format           | Your match |
-|-------|------------------|------------|
-| `-oN` | grepable         |            |
-| `-oX` | normal text      |            |
-| `-oG` | XML              |            |
-| `-oA` | all three at once|            |
-
-### **Exercise 7.2: Produce a one-page scan report (THE deliverable)**
-This is the **engagement close-out artifact**. Using your saved output, fill in the
-report template below. Keep it to one page.
-
+### One-page scan report — model answers
 ```
 ====================  SCAN REPORT  ====================
 Engagement:  Week 4 Nmap Scanning Lab
-Tester:      ____________________
-Date:        ____________________
 Scope:       172.21.0.0/24 (isolated Docker lab network)
-Tools:       nmap __________ (version)
+Tools:       nmap (version from `nmap --version`)
 --------------------------------------------------------
-
 HOST FINDINGS
-
 1) web (172.21.0.10)
-   Open ports:    ____________________
-   Service/ver:   ____________________
-   OS guess:      ____________________
-   Risk note:     ____________________
-
+   Open ports: 80/tcp
+   Service/ver: Apache httpd 2.4.71 (Unix), banner WebServer
+   OS guess: Linux container (low confidence / generic Unix)
+   Risk note: Web server exposes HTTP; banner reveals Apache version.
 2) ssh-target (172.21.0.11)
-   Open ports:    ____________________
-   Service/ver:   ____________________
-   OS guess:      ____________________
-   Risk note:     ____________________   (hint: weak guest password)
-
+   Open ports: 22/tcp
+   Service/ver: OpenSSH 8.9p1 Ubuntu 3ubuntu0.18
+   OS guess: Linux/Ubuntu container (generic)
+   Risk note: password authentication enabled; weak guest account exists
+              (guest:guest123) — needs key-only auth/strong policy.
 3) mysql-target (172.21.0.12)
-   Open ports:    ____________________
-   Service/ver:   ____________________
-   OS guess:      ____________________
-   Risk note:     ____________________
-
+   Open ports: 3306/tcp
+   Service/ver: MySQL 8.0.43
+   OS guess: Linux container
+   Risk note: database port reachable from attacker; restrict network access,
+              enforce strong credentials; mysql-empty-password was negative.
 4) redis-target (172.21.0.13)
-   Open ports:    ____________________
-   Service/ver:   ____________________
-   Risk note:     ____________________
-
+   Open ports: 6379/tcp
+   Service/ver: Redis 7.4.12 (role master, bind *)
+   OS guess: Linux container
+   Risk note: unauthenticated Redis exposure would be critical; require auth,
+              bind to trusted interfaces, disable dangerous commands.
 5) silent-host (172.21.0.14)
-   Status:        Up but no open ports
-   Implication:   ____________________
+   Status: Up but no open ports
+   Implication: still a live asset to inventory/scope; port-only views miss it.
 --------------------------------------------------------
 SUMMARY
-- Total hosts up:           ____
-- Total open ports found:   ____
-- Top risk (pick one):      ____________________
-- Recommended next step
-  (for an authorized engagement only): ____________________
+- Total hosts up: 5 lab targets (+ gateway .1 and attacker .5)
+- Total open ports found: 4 (80, 22, 3306, 6379 across 4 hosts)
+- Top risk: exposed Redis/MySQL or weak SSH guest account
+- Recommended next step (authorized engagement only):
+  validate service hardening, disable password auth on SSH, restrict database
+  and Redis to trusted hosts, keep inventory of silent assets.
 ========================================================
 ```
 
-**Self-check:** Would a client understand this report without asking you questions?
-✓ Yes ✓ No
+## 9. Ethics — answers
+| Scenario | OK? |
+|---|---|
+| Scanning `172.21.0.0/24` in this lab | **OK** (isolated own lab) |
+| Running `nmap -sS` against your organization's website | **NOT OK** without written authorization |
+| Scanning a server a client gave you written permission for | **OK** (within agreed scope/window) |
+| Saving scan output to include in a paid pentest report | **OK** (engagement deliverable) |
+| Scanning a random public IP "to see what's there" | **NOT OK** (unauthorized) |
+| Using `-O` against a host you were only told to web-test | **NOT OK** (outside scope) |
 
----
+**Scope creep scenario:** scope says `172.21.0.0/24` only; you notice router
+`172.21.0.1`. **Answer: B — stop and request written authorization to add it
+to scope.** Same subnet does not imply authorization; do not scan quietly or
+decide based on findings.
 
-## **Part 8: Ethics & Professional Conduct (10 minutes)**
+## 10. Quick quiz — answers
+1. **B** — `-sn` is ping sweep/host discovery, no port scan.
+2. **B** — `-sS` crafts raw SYN packets needing raw sockets/privileges.
+3. **B** — `-sV` identifies product/version behind a port.
+4. **D** — `-oA` saves normal, XML, and grepable output together.
+5. **True** — a host with no open ports can still be "Up" in host discovery.
 
-### **Exercise 8.1: Authorized or not?**
-Mark each scenario as OK (authorized) or NOT OK:
-
-| Scenario                                                     | OK? |
-|--------------------------------------------------------------|-----|
-| Scanning `172.21.0.0/24` in this lab                         |     |
-| Running `nmap -sS` against your organization's website    |     |
-| Scanning a server a client gave you written permission for   |     |
-| Saving scan output to include in a paid pentest report       |     |
-| Scanning a random public IP "to see what's there"            |     |
-| Using `-O` against a host you were only told to web-test     |     |
-
-### **Exercise 8.2: Scope creep**
-**Scenario:** Your written scope says "test `172.21.0.0/24` only." During scanning you
-notice a router at `172.21.0.1` and want to OS-fingerprint it.
-
-What should you do? (Circle one)
-- A) Scan it — it's on the same subnet
-- B) Stop and request written authorization to add it to scope
-- C) Scan it quietly and not mention it
-- D) Scan it and only report if you find something
-
-**Why?** ______________
-
----
-
-## **Quick Quiz (5 minutes)**
-
-1. **What does `-sn` do?**
-   - A) Slow scan
-   - B) Ping sweep / host discovery, no port scan
-   - C) Scan named hosts only
-   - D) Stealth nmap
-
-2. **Why does a SYN scan (`-sS`) need root?**
-   - A) It writes to system logs
-   - B) It crafts raw SYN packets needing raw sockets
-   - C) It is the only "legal" scan
-   - D) It downloads scripts
-
-3. **Which flag identifies the product and version behind a port?**
-   - A) `-O`
-   - B) `-sV`
-   - C) `-sC`
-   - D) `-f`
-
-4. **Which flag saves normal, XML, and grepable files all at once?**
-   - A) `-oN`
-   - B) `-oX`
-   - C) `-oG`
-   - D) `-oA`
-
-5. **True/False: A host with no open ports can still be "Up" in a host-discovery scan.**
-   - True / False
-
----
-
-## **Cleanup**
-
+## 11. Automated answer extraction
 ```bash
-# Leave the attacker
-exit
-
-# Stop and remove the lab
-docker compose down
+./scripts/solve-labs 4
 ```
-
----
-
-## **Summary**
-Today you learned:
-✓ Host discovery and the "silent host" nuance
-✓ The difference between `-sS` and `-sT`
-✓ Service/version and OS fingerprinting
-✓ Running NSE scripts safely
-✓ Timing/stealth trade-offs (`-T`, `-f`)
-✓ Saving output and writing a one-page scan report
-
-**Remember:** These skills are for defending systems and closing out authorized
-engagements — never for scanning networks you don't own or weren't paid to test.
+The solver starts the targets, runs host discovery + a TCP/version scan + NSE
+checks from `week4-attacker`, parses Nmap XML, fetches the web banner, and
+writes `answers/week4.json` (hosts up, open ports, products/versions, NSE
+outputs).

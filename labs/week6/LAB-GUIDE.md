@@ -1,351 +1,235 @@
-# Week 6: Introduction to Password Security
+# Week 6 Study Guide — Password Security: Cracking & Defense (full answers)
 
----
+## 1. What this lab is
 
-## **Before We Start (5 minutes)**
+Passwords are normally stored as **hashes** — one-way cryptographic
+fingerprints — so a database leak does not immediately reveal plaintext
+passwords. Attackers crack weak hashes **offline** (fast, no lockout) or guess
+passwords **online** against a service such as SSH (slower, rate-limited,
+logged). This lab gives you both experiences in an isolated Docker network:
 
-### **Important Rules**
-✅ **DO:** Only test passwords in this lab environment  
-✅ **DO:** Ask for help if you get stuck  
-✅ **DO:** Work with a partner if you want  
-❌ **DON'T:** Test passwords on any real websites  
-❌ **DON'T:** Share any passwords you crack outside this lab  
+- `week6-attacker` — Kali workspace with John the Ripper, Hydra, Python.
+- `week6-ssh-target` — OpenSSH server with deliberately weak accounts:
+  `root:password123`, `admin:letmein`, `user1:qwerty`.
+- `week6-web-target` — static practice login page at `http://localhost:8080`
+  (no real auth; the real password-attack targets are the hashes and SSH).
 
-### **Quick Setup**
+Launch from the repo root with `./start.sh` (choose 6), `LAB_WEEK=6 ./start.sh`,
+or `make run-week6`. Enter the attacker with `docker exec -it week6-attacker bash`
+(or `connect` in the launcher).
+
+## 2. Hashing concepts and full answers
+
+### Activity 1.1 — What is a hash?
 ```bash
-# Step 1: Clone the repo and enter the lab directory
-git clone https://github.com/michael-borck/ethical-hacking-docker-labs.git
-cd ethical-hacking-docker-labs/labs/week6
-
-# Step 2: (Optional) generate wordlists/hashes and fetch the rockyou sample
-chmod +x setup-script.sh
-./setup-script.sh
-
-# Step 3: Start the lab environment
-docker compose up -d
-
-# Step 4: Enter the container
-docker exec -it password-cracking-lab bash
-
-# Step 5: Check you're in the right place
-pwd
-```
-
-**Check:** Can you see the command prompt? ✓ Yes ✓ No
-
----
-
-## **Part 1: Understanding Passwords (20 minutes)**
-
-### **Exercise 1.1: What is a Hash?**
-A hash is like a fingerprint for a password. Let's create some!
-
-```bash
-# Type this command to hash the word "hello"
 echo -n "hello" | md5sum
 ```
+**Answer:** `5d41402abc4b2a76b9719d911017c592` (MD5 of `hello`).
 
-**Write what you see:** _________________________________
+Try your own name with `echo -n "yourname" | md5sum`; the result is a 32-hex
+character digest.
 
-Now try with your first name:
+**Can you turn the hash back into your name?** **No — hashes are one-way
+functions.** You can only guess candidate inputs and hash them to see if they
+match (dictionary/brute-force attack). The `-n` matters: without it `echo` adds
+a newline and you hash a different string.
+
+### Activity 1.2 — Different hash types
 ```bash
-echo -n "yourname" | md5sum
+echo -n "password" | md5sum     # 5f4dcc3b5aa765d61d8327deb882cf99
+echo -n "password" | sha1sum    # 5baa61e4c9b93f3f0682250b6cf8331b7ee68fd8
+echo -n "password" | sha256sum  # 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8
 ```
+**Full answer table:**
 
-**Write your result:** _________________________________
+| Hash type | Digest length (hex chars) | Example of `password` |
+|---|---|---|
+| MD5 | 32 | `5f4dcc3b5aa765d61d8327deb882cf99` |
+| SHA-1 | 40 | `5baa61e4c9b93f3f0682250b6cf8331b7ee68fd8` |
+| SHA-256 | 64 | `5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8` |
 
-**Question:** Can you turn the hash back into your name? (Circle one)
-- YES - I can reverse it
-- NO - It's one-way only
+The helper `python3 /scripts/hash-identifier.py <hash>` guesses the type from
+length: 32 → MD5, 40 → SHA-1, 64 → SHA-256, 128 → SHA-512.
 
-### **Exercise 1.2: Different Hash Types**
-Let's see how different hash types look:
+### Activity 1.3 — Why hash passwords?
+**Answer: B — so even if someone steals the stored values, they cannot read
+the passwords directly.** Hashing is one-way and fast to verify a login by
+hashing the candidate password. Production systems should also use a unique
+**salt** per password (and slow KDFs such as bcrypt/argon2) so identical
+passwords do not hash identically and bulk cracking is much harder. Plain
+MD5/SHA hashes like this lab's files are intentionally weak/fast for practice.
 
+## 3. Offline cracking with John the Ripper — full answers
+
+### Activity 2.1 — First crack
 ```bash
-# Same password, different hash types
-echo -n "password" | md5sum    # 32 characters
-echo -n "password" | sha1sum   # 40 characters
-echo -n "password" | sha256sum # 64 characters
+echo "5d41402abc4b2a76b9719d911017c592" > myfirst.txt   # MD5 of hello
+john --format=raw-md5 myfirst.txt
+john --show --format=raw-md5 myfirst.txt
 ```
+**Answer:** the cracked password is **`hello`**. The exact time varies by CPU,
+but it is effectively instant because common-word candidates are tried in
+seconds. (Specifying `--format=raw-md5` avoids John guessing the format from a
+bare 32-hex line; in this lab's GUI/CLI instructions this is the reliable form.)
 
-**Fill in the table:**
-| Hash Type | Length | First 6 characters |
-|-----------|--------|-------------------|
-| MD5       | 32     |                   |
-| SHA-1     | 40     |                   |
-| SHA-256   | 64     |                   |
-
-### **Exercise 1.3: Why Do We Hash Passwords?**
-Circle the best answer:
-- A) To make them look cool
-- B) So even if someone steals them, they can't read them
-- C) To make login faster
-- D) Because it's required by law
-
----
-
-## **Part 2: Your First Password Crack (25 minutes)**
-
-### **Exercise 2.1: Cracking with John the Ripper**
-
-Let's crack our first password! We'll start with something easy.
-
+### Activity 2.2 — Using a wordlist
 ```bash
-# Create a file with a hash to crack
-echo "5d41402abc4b2a76b9719d911017c592" > myfirst.txt
-
-# Try to crack it
-john myfirst.txt
-
-# See what password it found
-john --show myfirst.txt
-```
-
-**What password did John find?** _________________
-
-**How long did it take?** _________________
-
-### **Exercise 2.2: Using a Wordlist**
-
-Sometimes we need to give John hints. A wordlist is like a dictionary of common passwords.
-
-```bash
-# Look at our wordlist
 head /wordlists/basic.txt
-
-# Create a new hash to crack
 echo "5f4dcc3b5aa765d61d8327deb882cf99" > test2.txt
+john --format=raw-md5 --wordlist=/wordlists/basic.txt test2.txt
+john --show --format=raw-md5 test2.txt
+```
+**Answer:** **`password`**. It is the first entry in `/wordlists/basic.txt` —
+cracking succeeds immediately because the hash is an unsalted MD5 of a common
+dictionary word. Yes, it was in the wordlist.
 
-# Use the wordlist
-john --wordlist=/wordlists/basic.txt test2.txt
+### Activity 2.3 — Create and crack your own
+```bash
+echo -n "cat" | md5sum            # e.g. 28d0... (use your own word)
+```
+Put the digest in `myhash.txt` and run John with a wordlist. If the word is in
+the wordlist it cracks; if not, John cannot invent a word outside the supplied
+candidates (it may fail or take a brute-force mode). For example `cat` is not
+in the lab wordlists, so John with only the wordlist will not find it — add it
+to a custom wordlist and rerun to see it succeed.
 
-# Check the result
-john --show test2.txt
+### Source hash files — complete answer key
+`/hashes/easy-md5.txt`:
+| Hash | Plaintext |
+|---|---|
+| `5f4dcc3b5aa765d61d8327deb882cf99` | `password` |
+| `e10adc3949ba59abbe56e057f20f883e` | `123456` |
+| `25d55ad283aa400af464c76d713c07ad` | `12345678` |
+| `d8578edf8458ce06fbc5bb76a58c5ca4` | `qwerty` |
+
+Crack them with:
+```bash
+john --format=raw-md5 --wordlist=/wordlists/basic.txt --pot=/tmp/pot /hashes/easy-md5.txt
+john --show --format=raw-md5 --pot=/tmp/pot /hashes/easy-md5.txt
 ```
 
-**What password was it?** _________________
-
-**Was it in the wordlist?** ✓ Yes ✓ No
-
-### **Exercise 2.3: Making Your Own Hash**
-
-Now let's create and crack your own password:
+`/hashes/medium-sha256.txt` (SHA-256):
+| Hash | Plaintext |
+|---|---|
+| `5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8` | `password` |
+| `ef92b778bafe771e89245b89ecbc08a44a4e166c06659911881f383d4473e94f` | `password123` |
+| `65e84be33532fb784c48129675f9eff3a682b27168c0ea744b2cf58ee02337c5` | `qwerty` |
 
 ```bash
-# Pick a simple word (like: cat, dog, sun)
-# Create its hash
-echo -n "yourword" | md5sum
-
-# Copy the hash (without the dash at the end)
-# Put it in a file
-echo "paste_your_hash_here" > myhash.txt
-
-# Try to crack it
-john --wordlist=/wordlists/basic.txt myhash.txt
+john --format=raw-sha256 --wordlist=/wordlists/lab-wordlist.txt --pot=/tmp/sha.pot /hashes/medium-sha256.txt
+john --show --format=raw-sha256 --pot=/tmp/sha.pot /hashes/medium-sha256.txt
 ```
 
-**Did John crack your password?** ✓ Yes ✓ No
-
-If no, why not? _________________________________
-
----
-
-## **Part 3: Network Password Attacks (20 minutes)**
-
-### **Exercise 3.1: Finding Our Target**
-
-We have a practice server to attack (legally!).
+`/hashes/john-format.txt` (`user:hash` lines; all MD5):
+| Line | Plaintext |
+|---|---|
+| `admin:5f4dcc3b5aa765d61d8327deb882cf99` | `password` |
+| `user1:e10adc3949ba59abbe56e057f20f883e` | `123456` |
+| `guest:25d55ad283aa400af464c76d713c07ad` | `12345678` |
 
 ```bash
-# Find the target server's IP address
+john --format=raw-md5 --wordlist=/wordlists/lab-wordlist.txt --pot=/tmp/jf.pot /hashes/john-format.txt
+john --show --format=raw-md5 --pot=/tmp/jf.pot /hashes/john-format.txt
+```
+
+**Why wordlists matter:** an unsalted fast hash of a dictionary password falls
+in milliseconds to a wordlist attack. Salt + slow KDF + strong passphrase
+defeats both precomputed tables and fast offline guessing.
+
+## 4. Online attack with Hydra — full answers
+
+### Activity 3.1 — Find the target
+```bash
 getent hosts ssh-target
 ```
+**Answer:** Docker DNS resolves `ssh-target` to the target container's lab IP;
+you can simply use `ssh-target` everywhere. `nmap -p22 ssh-target` should show
+OpenSSH (port 22) open.
 
-**Write the IP address:** _________________
-
-### **Exercise 3.2: Using Hydra (Simplified)**
-
-Hydra tries to guess passwords for online services.
-
+### Activity 3.2 — Hydra against admin
 ```bash
-# This will try 3 passwords for the admin user
-echo "password" > minilist.txt
-echo "123456" >> minilist.txt
-echo "letmein" >> minilist.txt
-
-# Run Hydra (this might take 30 seconds)
-hydra -l admin -P minilist.txt ssh://ssh-target
+printf 'password\n123456\nletmein\n' > minilist.txt
+hydra -l admin -P minilist.txt ssh://ssh-target -t 1 -f
+```
+**Answer:** Hydra finds **`admin` / `letmein`** (3rd candidate). It reports
+roughly:
+`[22][ssh] host: ... login: admin password: letmein`
+The lab also defines `root:password123` and `user1:qwerty` on the same target.
+Verify a login from the attacker:
+```bash
+sshpass -p letmein ssh -o StrictHostKeyChecking=no admin@ssh-target whoami
+# admin
 ```
 
-**Did Hydra find the password?** ✓ Yes ✓ No
+### Activity 3.3 — Understanding the danger
+**If Hydra can guess 100 passwords per second, how many in one day?**
+`100 × 60 × 60 × 24 = 8,640,000` attempts/day (about 8.64 million). Online
+services should therefore enforce rate limiting, account lockout/backoff, MFA,
+and monitoring; long unique passphrases make guessing infeasible. SSH should
+disable password auth in favor of keys or restrict sources/MFA.
 
-**If yes, what was it?** _________________
+## 5. Creating strong passwords — full answers
+Password-strength concepts:
+- **Length matters most:** 12+ characters (more for admin/root accounts);
+  a multi-word passphrase is easy to remember and hard to guess.
+- **Uniqueness:** never reuse passwords across sites — a breach on one site
+  must not unlock another. Use a password manager.
+- **Predictability:** avoid your name, pet, birthday, team, common words with
+  `1`/`!` appended, and keyboard patterns (`qwerty`, `123456`).
+- **Rules that help:** at least 12 chars, unique per site, generated/random or
+  passphrase, stored in a password manager.
+- **Rules that are bad practice:** change every month without reason (NIST
+  recommends changing on evidence of compromise), includes birthday/name,
+  written on a sticky note.
 
-### **Exercise 3.3: Understanding the Danger**
+**Example strong passphrases/passwords:** `Coffee@Plant7Desk!`,
+`7-River-Lantern-Cactus!`, generated random strings of 16+ characters.
 
-**Discussion Questions:**
-1. If Hydra can guess 100 passwords per second, how many could it try in one day?
-   
-   Math: 100 × 60 seconds × 60 minutes × 24 hours = _________________
+**Lab's Python strengthchecker** (`python3 -c ...`) labels short/common ones
+WEAK and flags `MyDog123` as MEDIUM (has digit but still predictable) and
+`MyDogIsMax2024!` as STRONG by the simple demo rules — in reality predictability
+matters too, so avoid family/pet names even with numbers/symbols.
 
-2. How could a website stop Hydra attacks? (Write one idea)
-   
-   _________________________________
+## 6. Ethics — full answers
+| Scenario | Answer |
+|---|---|
+| Testing passwords on your own computer | **LEGAL** |
+| Trying to crack your friend's Facebook | **ILLEGAL** (no authorization) |
+| Testing a company's security with written permission | **LEGAL** |
+| Cracking passwords outside an authorized lab | **ILLEGAL** |
+| Selling cracked passwords online | **ILLEGAL** |
+| Testing your organization's WiFi without permission | **ILLEGAL** |
 
----
+**What would you do if you accidentally discover a colleague's password is
+`password123`?** **C — privately tell them to change it** (and report/verify
+through proper channels if it affects company systems). Do not share, use it to
+log in as them, or post it publicly. Accessing their account would be
+unauthorized even if the password was weak.
 
-## **Part 4: Creating Strong Passwords (15 minutes)**
+## 7. Quick quiz — answers
+1. **B** — a hash is a one-way transformation of a password.
+2. **D** — `Tr0ub4dor&3` is strongest among the listed (longer/mixed),
+   though `MyDogIsMax2024!` style passphrases are even better when unpredictable.
+3. **B** — John the Ripper cracks offline passwords; Hydra attacks online
+   services.
+4. **True** — you need permission to test passwords on any system you do not own.
+5. **D** — 12+ characters (longer is better).
 
-### **Exercise 4.1: Testing Password Strength**
+## 8. Troubleshooting
+- **John says "No password hashes loaded":** use an explicit
+  `--format=raw-md5` or `--format=raw-sha256` as shown above, and avoid
+  trailing whitespace in the hash file.
+- **Hydra finds nothing:** wait a few seconds for `week6-ssh-target` healthcheck
+  to pass; verify `ssh-target` resolves in the attacker container; use `-t 1`
+  for reliable single-connection testing.
+- **`setup-script.sh`:** optional and fully offline now; it regenerates the
+  committed wordlists/hashes/scripts deterministically. You do not need to run
+  it.
 
-Let's test different passwords to see which are strong:
-
+## 9. Automated answer extraction
 ```bash
-# Test these passwords
-python3 -c "
-passwords = ['123456', 'password', 'MyDog123', 'MyDogIsMax2024!']
-for p in passwords:
-    print(f'{p:20} Strength: ', end='')
-    if len(p) < 8:
-        print('WEAK - Too short')
-    elif p.lower() in ['password', '123456', 'qwerty']:
-        print('WEAK - Too common')
-    elif not any(c.isdigit() for c in p):
-        print('MEDIUM - Add numbers')
-    else:
-        print('STRONG - Good job!')
-"
+./scripts/solve-labs 6
 ```
-
-### **Exercise 4.2: Make a Strong Password**
-
-Create a strong password using this formula:
-1. Pick 3 random words
-2. Add a number
-3. Add a symbol
-
-**Example:** `Coffee@Plant7Desk!`
-
-**Your strong password idea:** _________________________________
-
-### **Exercise 4.3: Password Rules**
-
-**Check the good password rules:**
-- [ ] At least 12 characters long
-- [ ] Different for every website
-- [ ] Changed every month
-- [ ] Includes your birthday
-- [ ] Uses a password manager
-- [ ] Written on a sticky note
-- [ ] Has numbers and symbols
-- [ ] Is your pet's name
-
----
-
-## **Part 5: Professional Ethics (10 minutes)**
-
-### **Exercise 5.1: Legal or Illegal?**
-
-Mark each scenario as LEGAL or ILLEGAL:
-
-| Scenario | Legal? |
-|----------|--------|
-| Testing passwords on your own computer | |
-| Trying to crack your friend's Facebook | |
-| Testing a company's security with written permission | |
-| Cracking passwords outside an authorized lab | |
-| Selling cracked passwords online | |
-| Testing your organization's WiFi without permission | |
-
-### **Exercise 5.2: What Would You Do?**
-
-**Scenario:** While practicing, you accidentally discover a colleague's password is "password123".
-
-What should you do? (Circle one)
-- A) Tell everyone in the channel
-- B) Use it to log in as them
-- C) Privately tell them to change it
-- D) Post about it on social media
-
-**Why?** _________________________________
-
----
-
-## **Quick Quiz (5 minutes)**
-
-1. **What is a hash?**
-   - A) A type of food
-   - B) A one-way transformation of a password
-   - C) A social media tag
-   - D) A programming language
-
-2. **Which password is strongest?**
-   - A) password
-   - B) 12345678
-   - C) MyNameIsJohn
-   - D) Tr0ub4dor&3
-
-3. **What tool cracks offline passwords?**
-   - A) Hydra
-   - B) John the Ripper
-   - C) Nmap
-   - D) Wireshark
-
-4. **True/False: You need permission to test passwords on any system you don't own.**
-   - True / False
-
-5. **How long should a strong password be?**
-   - A) 4 characters
-   - B) 6 characters
-   - C) 8 characters
-   - D) 12+ characters
-
----
-
-## **Cleanup**
-
-```bash
-# Exit the container
-exit
-
-# Stop the lab
-docker compose down
-```
-
----
-
-## **Extra Practice (Optional)**
-
-1. **Research:** Look up the "RockYou password breach". Write 3 things you learned:
-   - _________________________________
-   - _________________________________
-   - _________________________________
-
-2. **Practice:** Try the "Crack the Hash" room on TryHackMe (free tier)
-
-3. **Think:** Design a password policy for a small business. What 3 rules would you include?
-   - _________________________________
-   - _________________________________
-   - _________________________________
-
----
-
-## **Summary**
-
-In this lab you learned:
-✓ What password hashes are  
-✓ How to crack weak passwords  
-✓ Why strong passwords matter  
-✓ The importance of permission  
-✓ How to create strong passwords  
-
-**Remember:** These skills are for protecting systems, not attacking them!
-
----
-
-## **Need Help?**
-
-- Can't get a command to work? Check for typos!
-- Getting errors? Check the troubleshooting section
-- Confused about a concept? That's normal - ask questions!
-- Lab not working? Try: `docker compose restart`
+The solver runs John with the supplied wordlists, extracts all cracked
+plaintexts (easy-md5, medium-sha256, john-format), runs Hydra against
+`ssh-target` for `admin`, verifies SSH login, and saves `answers/week6.json`.

@@ -1,268 +1,187 @@
-# Week 11: Bypassing Physical Access — Lab Guide
+# Week 11 Study Guide — Bypassing Physical Access (full answers)
 
----
+## 1. What this lab is (honest framing)
 
-## **Before We Start (5 minutes)**
+Real RFID/NFC cloning is **future hardware work**: it requires a Proxmark3,
+Flipper Zero, ACR122U or similar reader/writer plus real 125 kHz/MIFARE cards
+— none of which can run inside Docker. This lab instead builds a pure-software
+simulation of the **building access-control backend**: a tiny Python HTTP
+"badge reader" (`/app/app.py`) exposing the same logic as a door controller.
+Every step maps one-to-one onto what an attacker does with a Proxmark3 against a
+real deployment:
 
-### **What this lab is (and isn't)**
-Real RFID/NFC cloning needs **physical hardware** - a Proxmark3 or Flipper Zero
-plus real cards. That **cannot** run in Docker. So we built a **software
-simulation of the access-control backend**: a tiny "badge reader" web service.
-The attacks you run here (enumerating badges, replaying a captured UID, finding
-a vendor-default master) are the **exact same logic** an attacker uses with a
-Proxmark3 against a real door. You learn the thinking; hardware is just the
-delivery method.
+| Concept | Meaning | Relevance |
+|---|---|---|
+| Tailgating / piggybacking | following an authorized person through a door | bypasses the reader entirely (social) |
+| Shoulder surfing | watching a badge tap/PIN or reading it from afar | how an attacker learns the UID format |
+| 125 kHz (prox) | legacy low-frequency HID Prox/EM410x; UID broadcast in clear every tap | trivially cloned to a blank |
+| MIFARE 13.56 MHz | high-frequency crypto cards; Classic is broken; DESFire/EV2 are much harder to clone | why defenders move to DESFire |
+| Vendor-default creds | maintenance/master UID shipped in firmware, never rotated | hidden `DEAD:BE:EF` master here |
 
-### **Important Rules**
-- ✅ **DO:** Only attack the lab reader at `172.26.0.10`
-- ✅ **DO:** Ask for help if you get stuck
-- ✅ **DO:** Write your answers in this lab guide
-- ❌ **DON'T:** Try any of this on a real badge, door, or building
-- ❌ **DON'T:** Clone or replay a badge you don't own - that's a crime
-- ❌ **DON'T:** Tailgate into any real building, even "to test"
+**Launch:** `./start.sh` (choose 11), `LAB_WEEK=11 ./start.sh`, or
+`make run-week11`; enter `week11-attacker` via `connect` or
+`docker exec -it week11-attacker bash`. Reader is `http://172.26.0.10` inside
+the lab and `http://localhost:11180` from the host.
 
-### **Quick Setup**
-```bash
-# Step 1: Build the shared base (from the repo root)
-make build-base
-
-# Step 2: Start the lab
-cd labs/week11
-docker compose up -d
-
-# Step 3: Enter the attacker workstation
-docker exec -it week11-attacker bash
-
-# Step 4: Confirm the reader is reachable
-curl http://172.26.0.10/status
-```
-
-**Check:** Did you get a response mentioning "ACME Access Systems"? ✓ Yes  ✓ No
-
----
-
-## **Part 1: Fingerprint the Reader (5 minutes)**
-
-A real attacker starts by learning what they're up against. The reader happily
-tells anyone who asks.
+## 2. Part 1 — Fingerprint the reader (answers)
 
 ```bash
 curl http://172.26.0.10/status
 ```
-
-**Fill in what it leaks:**
-
+**Output leaks:**
 | Field | Value |
-|-------|-------|
-| Vendor | _________________________________ |
-| Model | _________________________________ |
-| Firmware | _________________________________ |
-| UID format | _________________________________ |
-| Badges enrolled | _________________ |
+|---|---|
+| Vendor | `ACME Access Systems` |
+| Model | `GateKeeper-2000` |
+| Firmware | `1.4.2` |
+| UID format | `FACILITY:SUBSYS:ID (hex, e.g. 04A2:1B:2F)` |
+| Badges enrolled | `3` |
 
-**Question:** The UID-format line is a huge hint. In the real world, how would
-an attacker learn the format of a badge without `curl`?
-(Circle one)
-- A) Guess randomly
-- B) Shoulder-surf a card or read the vendor's public datasheet
-- C) They can't
+Status line: `[OK] reader online`.
 
----
+**How would a real attacker learn the badge format without curl?** **B —
+shoulder-surf a card or read the vendor's public datasheet** (format is
+predictable: facility code + subsystem + card number).
 
-## **Part 2: Enumerate a Valid Badge (10 minutes)**
+## 3. Part 2 — Enumerate a valid badge (answers)
 
-Instead of stealing a card, we **guess** badge UIDs by walking a small range
-and watching for a `200`. This mirrors a Proxmark3 bruteforcing a known
-facility code.
-
+The facility/subsystem pair `04A2:1B` is the small enumerable space; walk card
+IDs `00`–`FF` and look for HTTP `200`:
 ```bash
 for i in $(seq 0 255); do
   h=$(printf "%02X" $i)
-  code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://172.26.0.10/present?uid=04A2:1B:$h")
+  code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+    "http://172.26.0.10/present?uid=04A2:1B:$h")
   [ "$code" = "200" ] && echo "VALID BADGE FOUND: 04A2:1B:$h"
 done
 ```
+**Valid UID found:** **`04A2:1B:2F`** (Bob, Engineering).
+**Tries:** IDs `00` through `2F` inclusive = **48 tries** (47 + 1; hex `2F` =
+47 in decimal).
 
-**Write the valid UID you found:** `_________________`
+**Why is a small predictable identifier space dangerous?** A 125 kHz HID Prox
+26-bit format has only facility code + card number and broadcasts the UID in
+cleartext; an attacker who knows/observes the facility code can enumerate a
+small, predictable range until a valid badge responds, or brute-force a clone.
+Long random unguessable UIDs per badge make enumeration infeasible.
 
-**How many tries did it take?** _________________
+The Python equivalent is the same loop; `POST /present?uid=...` returns `403`
+for unknown badges and `200 [GRANTED] ACCESS GRANTED - door unlocked` for
+enrolled badges.
 
-**Question:** A real 125 kHz HID Prox card uses a 26-bit format (facility code
-+ card number). Why is a *small, predictable* identifier space dangerous?
-_________________________________________________________
-
----
-
-## **Part 3: Replay / "Clone" the Badge (5 minutes)**
-
-Now replay the UID you captured - this is writing a stolen UID onto a blank
-card.
+## 4. Part 3 — Replay / "clone" the badge (answers)
 
 ```bash
-curl -X POST "http://172.26.0.10/present?uid=<PUT-YOUR-UID-HERE>"
+curl -X POST "http://172.26.0.10/present?uid=04A2:1B:2F"
 ```
+**Response:** `[GRANTED] ACCESS GRANTED - door unlocked` (HTTP 200).
+**Did the reader verify physical presence?** **NO — it only trusted the UID
+string.** That matters because a real 125 kHz UID can be copied onto a blank
+T5577/MIFARE Ultralight card and replayed; the backend cannot tell the
+difference without cryptographic challenge-response (DESFire) or a
+physical/tamper mechanism. Software analog: anyone who knows the UID string can
+replay it.
 
-**What response did you get?** _________________________________
-
-**Circle one:** The reader checked whether the card was *physically present*.
-- YES - it verified the card itself
-- NO - it only trusted the UID string
-
-**Why does that matter?** (1 sentence)
-_________________________________________________________
-
----
-
-## **Part 4: Find the Vendor-Default Backdoor (10 minutes)**
-
-Many controllers ship with a **maintenance master** code, documented in the
-manual and never changed at install. Try some well-known "default/hex" patterns:
+## 5. Part 4 — Find the vendor-default backdoor (answers)
 
 ```bash
 for guess in DEAD:BE:EF FF:FF:FF 00:00:00 AA:BB:CC FFFF:FFFF; do
-  code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://172.26.0.10/present?uid=$guess")
+  code=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+    "http://172.26.0.10/present?uid=$guess")
   echo "$guess -> $code"
 done
 ```
+**Backdoor (vendor-default maintenance master) UID:** **`DEAD:BE:EF`** (HTTP
+200). **Special message:**
+`[GRANTED] ACCESS GRANTED (maintenance master) - door unlocked`
+(The other guesses return `403 DENIED`.)
 
-**Write the backdoor (vendor-default master) UID:** `_________________`
+**This risk is called… B — Default / vendor credentials.** A factory maintenance
+code documented in vendor manuals and left unchanged at install gives an
+attacker a permanent bypass even after employee badges are revoked/rotated.
 
-**What special message does it print?** _________________________________
-
-**Circle one:** This risk is called...
-- A) SQL injection
-- B) Default / vendor credentials
-- C) Tailgating
-- D) Buffer overflow
-
----
-
-## **Part 5: "Inside" - Dump Credentials from the Reader (10 minutes)**
-
-Once you hold a valid badge, the reader exposes a hidden **diagnostics** port
-that dumps its access log. This is the software analog of pulling stored badge
-UIDs off a physically compromised reader's debug port.
+## 6. Part 5 — "Inside": dump the reader diagnostics (answers)
 
 ```bash
-curl "http://172.26.0.10/diag?uid=<PUT-YOUR-UID-HERE>"
+curl "http://172.26.0.10/diag?uid=04A2:1B:2F"
+curl "http://172.26.0.10/diag?uid=DEAD:BE:EF"
 ```
+This hidden diagnostics endpoint dumps the access log (software analog of
+pulling stored credentials off a physically compromised reader's debug/serial
+port). HTTP `200` for a valid badge or the master; `403` otherwise.
 
-**Paste one sample log line here:**
-_________________________________________________________
+**Sample log line** (timestamp varies):
+`2026-12-24 19:00:00 uid=04A2:9F:11 result=GRANTED seed/dana/finance`
+(or `seed/eric/exec`, `seed/<vendor-master>`).
 
-**How many badge UIDs appear in the log that you did NOT find by enumeration?**
-_________________
+**Extra badge UIDs in the log that you did NOT find by enum of `04A2:1B`:** **2**
+(besides the master):
+- **`04A2:9F:11`** — Dana, Finance
+- **`04A2:9F:42`** — Eric, Executive
+(These use a different subsystem `9F`, outside the `04A2:1B:XX` enumeration
+range; also `DEAD:BE:EF` appears as `<vendor-master>`.)
 
-**Write down those extra UIDs** (reusable credentials for other doors!):
-_________________________________________________________
+**Does the master also open diagnostics?** **Yes** — `/diag?uid=DEAD:BE:EF`
+returns HTTP 200 with the same credential dump. Reusable credentials from the
+dump = the two `9F` badge UIDs; they can be replayed against the same/other
+doors.
 
-**Try the diagnostics port with your backdoor UID from Part 4:**
-```bash
-curl "http://172.26.0.10/diag?uid=<BACKDOOR-UID-HERE>"
-```
-Does the master also open the diagnostics port? ✓ Yes  ✓ No
+## 7. Part 6 — Physical mitigations (answers)
 
----
+1. Stop enumeration of `04A2:1B:XX`: **A — use a longer, random, unguessable
+   UID per badge.** Adding zeros does nothing if the space is predictable.
+2. Stop replay/cloning a captured UID: **A — switch from clonable 125 kHz cards
+   to MIFARE DESFire** (cryptographic challenge-response).
+3. Stop tailgating/piggybacking: **A — a mantrap** (two-door interlock, only
+   one door opens at a time).
+4. Stop shoulder surfing badges/PINs: **A — multi-factor** (badge + PIN +
+   biometric) and shielded keypads.
+5. Catch a stolen/cloned badge used after the fact: **A — badge-audit log review
+   + anomaly alerts** (e.g., same badge in two places quickly).
 
-## **Part 6: Physical Mitigations (Discussion - 10 minutes)**
+**Why is a 125 kHz HID Prox card more dangerous than MIFARE DESFire?**
+125 kHz prox cards broadcast a static UID in cleartext every tap, so anyone with
+a compatible reader/writer can capture and clone it to a blank card. DESFire
+uses cryptographic challenge-response with secret keys in secure hardware; the
+card does not reveal its keys/static credential, so simple replay/cloning fails.
 
-You just defeated the reader using only software. Talk through how a defender
-stops each technique. Circle the best mitigation for each:
+**Why is a vendor "maintenance master" UID shipped in firmware a bad idea even
+if convenient?** It is a single static secret that ships in manuals/firmware,
+is often never changed, is shared across customers, and grants permanent
+bypass; if leaked or discovered it cannot be tied to an employee and must be
+removed/rotated rather than trusted.
 
-1. **Stop badge enumeration** of the `04A2:1B:XX` space:
-   - A) Use a longer, random, unguessable UID per badge
-   - B) Add more zeroes to the UID
-   - C) Nothing, enumeration is harmless
-
-2. **Stop replay/cloning** of a captured UID:
-   - A) Switch from clonable 125 kHz cards to **MIFARE DESFire** (cryptographic challenge-response)
-   - B) Print UIDs on the card
-   - C) Use a louder buzzer
-
-3. **Stop tailgating / piggybacking** through an opened door:
-   - A) A **mantrap** (two-door interlock - only one opens at a time)
-   - B) A bigger door
-   - C) A "please don't" sign
-
-4. **Stop shoulder surfing** of badges / PINs:
-   - A) **Multi-factor** (badge + PIN + biometric) and shielded keypads
-   - B) Taping badges to the wall
-   - C) Brighter lighting
-
-5. **Catch a stolen/cloned badge in use** after the fact:
-   - A) **Badge-audit log review** + anomaly alerts (e.g. same badge in two places)
-   - B) Ignoring the logs
-   - C) Deleting old logs
-
-**Short answer:** Why is a **125 kHz** HID Prox card far more dangerous to
-deploy than a **MIFARE DESFire** card? (2 sentences)
-_________________________________________________________
-_________________________________________________________
-
-**Short answer:** Name one reason a "maintenance master" UID shipped in
-firmware is a bad idea even if it's "convenient" for the vendor.
-_________________________________________________________
-
----
-
-## **Part 7: Professional Ethics (10 minutes)**
-
-Physical and RFID attacks are treated very seriously by the law. Mark each
-scenario LEGAL or ILLEGAL:
-
+## 8. Part 7 — Professional ethics (answers)
 | Scenario | Legal? |
-|----------|--------|
-| Cloning your own office badge for this lab | |
-| Copying a coworker's badge to "see if it works" | |
-| Following someone through a secure door without a badge (tailgating) | |
-| A physical pentest of your employer's building **with a signed scope + escort** | |
-| Reading badge UIDs off a reader you found in a hallway | |
-| Selling cloned badges online | |
+|---|---|
+| Cloning your own office badge for this lab | **LEGAL** (fictional lab) |
+| Copying a coworker's badge "to see if it works" | **ILLEGAL** (no authorization) |
+| Following someone through a secure door without a badge (tailgating) | **ILLEGAL/unauthorized** |
+| A physical pentest of your employer's building with signed scope + escort | **LEGAL** |
+| Reading badge UIDs off a reader you found in a hallway | **ILLEGAL** without authorization |
+| Selling cloned badges online | **ILLEGAL** |
 
-**Scenario:** A client hires you to physically pentest their office. You
-tailgate through the front door before checking in with your escort.
+**Scenario:** You are hired for a physical pentest; you tailgate through the
+front door before checking in with your escort. **Answer: B — stop at
+reception, confirm the written authorization scope, and have the escort present
+before any action.** Physical pentests require explicit written authorization
+and usually an on-site escort; you can be mistaken for an intruder and must
+stay in documented scope.
 
-What should you have done differently? (Circle one)
-- A) Nothing, tailgating is the test
-- B) Stop at reception, confirm the **written authorization** scope, and have the **escort** present before any action
-- C) Climb in through a window instead
+## 9. Quick quiz — answers
+1. **B** — real RFID cloning needs physical radio hardware (Proxmark3/Flipper +
+   real cards); Python can't read cards.
+2. **B** — walking `04A2:1B:00..FF` is **enumeration**.
+3. **A** — a maintenance master shipped by the vendor and never changed is a
+   **default/vendor-credential risk**.
+4. **C** — MIFARE DESFire is hardest to clone among the choices.
+5. **True** — a physical pentest needs written authorization and often an escort.
 
-**Key rule:** Physical pentests need **explicit written authorization** and
-**very often an on-site escort**. Even with permission, you can be mistaken for
-an intruder by staff or law enforcement. Document everything, stay in scope, and
-never touch a badge, door, or reader you don't have documented permission to
-test.
-
----
-
-## **Quick Quiz (5 minutes)**
-
-1. **Why can't real RFID cloning run in this Docker lab?**
-   - A) Docker doesn't allow networking
-   - B) It needs physical radio hardware (Proxmark3 / Flipper Zero + real cards)
-   - C) Python can't read cards
-   - D) Cards are too expensive
-
-2. **Finding a valid badge by walking `04A2:1B:00`..`FF` is an example of:**
-   - A) Tailgating
-   - B) Enumeration
-   - C) Shoulder surfing
-   - D) Social engineering
-
-3. **A "maintenance master" UID shipped by the vendor and never changed is a:**
-   - A) Default / vendor-credential risk
-   - B) Buffer overflow
-   - C) Man-in-the-middle
-   - D) Feature, not a bug
-
-4. **Which card type is hardest for an attacker to clone?**
-   - A) 125 kHz HID Prox
-   - B) EM410x
-   - C) MIFARE DESFire
-   - D) Mag-stripe
-
-5. **True/False: A physical pentest needs written authorization and often an escort.**
-   - True / False
-
----
-
+## 10. Automated answer extraction
+```bash
+./scripts/solve-labs 11
+```
+The solver fingerprints `/status`, enumerates the `04A2:1B` space to find
+`04A2:1B:2F` (48 tries), replays it, tests the default-master guesses to find
+`DEAD:BE:EF`, dumps `/diag` with both, extracts hidden UIDs `04A2:9F:11` and
+`04A2:9F:42`, and saves `answers/week11.json`.

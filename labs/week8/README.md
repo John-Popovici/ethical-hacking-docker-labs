@@ -1,85 +1,64 @@
-# De-ICE S1.100 Docker Simulation
+# Week 8: De-ICE S1.100 — Privilege Escalation & Service Exploitation
 
-This Docker project simulates the VulnHub De-ICE S1.100 vulnerable machine using **pull-only images** with a dedicated Kali Linux attacker container.
+## What this lab is
+A Docker simulation of the classic **De-ICE S1.100** vulnerable machine: a
+public-facing corporate web server with an employee directory, anonymous FTP,
+weak SSH credentials, mail services, and an encrypted payroll file. You perform
+recon → service enumeration → username harvesting → SSH brute force →
+anonymous FTP download → OpenSSL decryption, then write findings and fixes.
 
-## Quick Start
+- **Full study guide with every answer:** [LAB-GUIDE.md](LAB-GUIDE.md)
+- **Network:** `lab_network` `172.20.0.0/24` (isolated Docker bridge)
 
-**All Platforms (Linux/Mac/Windows):**
+## Easy launch
+From the repo root:
 ```bash
-docker compose up -d
-docker exec -it de-ice-attacker bash
+./start.sh                 # choose week 8
+LAB_WEEK=8 ./start.sh      # direct
+make run-week8             # headless start
 ```
+Only one lab runs at a time; images build automatically on first start.
 
-## Architecture
+## Targets (service name = DNS inside lab, plus fixed IP)
 
-**Pull-only approach** using mature Docker images:
-- **Attacker**: Kali Linux with penetration testing tools
-- **Web**: Apache HTTP server (httpd:2.4)
-- **SSH**: LinuxServer OpenSSH with weak credentials
-- **FTP**: Fauria VSFtpd with anonymous access
-- **Mail**: MailHog SMTP + Dovecot POP3/IMAP
+| Service | Container | IP | Internal ports | Host access |
+|---|---|---|---|---|
+| `smtp` | `week8-smtp` | `172.20.0.2` | 1025 SMTP, 8025 MailHog UI | http://localhost:8025, localhost:1025 |
+| `ssh-target` | `week8-ssh-target` | `172.20.0.3` | 22 OpenSSH | `localhost:2222` → 22 |
+| `ftp` | `week8-ftp` | `172.20.0.4` | 21 pyftpdlib (anonymous, read-only) | internal only |
+| `web` | `week8-web` | `172.20.0.5` | 80 Apache (employee directory) | internal only |
+| `mail` | `week8-mail` | `172.20.0.6` | 110 POP3, 143 IMAP (Dovecot) | internal only |
+| `attacker` | `week8-attacker` | `172.20.0.7` | Kali toolkit | `docker exec -it week8-attacker bash` |
 
-## Lab Network
-All containers run in isolated network (172.20.0.0/24)
+Attacker workspace:
+- `/home/hacker/tools/recon.sh` and `/home/hacker/tools/exploit.sh` (read-only)
+- `/home/hacker/lab` (writable working files: `users.txt`, `passwords.txt`,
+  downloaded/decrypted files)
 
-## Target Services
+## Credentials / lab facts (spoilers in the guide)
+- Web directory lists 5 employees; usernames are first initial + last name
+  (`aadams`, `bbanter`, `ccoffee`, `ddeeds`, `eeikman`).
+- Anonymous FTP exposes `incoming/salary_dec2003.csv.enc`.
+- SSH weak account: `aadams:smadaa` (password is username reversed);
+  `bbanter:password` also exists.
+- Payroll file decryption password: `HeadOfSecurity`.
 
-| Service | Container | Internal Access | External Access |
-|---------|-----------|-----------------|-----------------|
-| HTTP | target-web | http://target-web | http://localhost |
-| SSH | target-ssh | ssh user@172.20.0.3 | ssh -p 2222 user@localhost |
-| FTP | target-ftp | ftp target-ftp | ftp localhost |
-| SMTP | target-smtp | telnet target-smtp 1025 | telnet localhost 1025 |
-| POP3 | target-mail | telnet target-mail 110 | telnet localhost 110 |
-| IMAP | target-mail | telnet target-mail 143 | telnet localhost 143 |
-| MailHog UI | target-smtp | http://target-smtp:8025 | http://localhost:8025 |
-
-## Vulnerable Credentials
-
-- **SSH**: `aadams:smadaa`
-- **FTP**: Anonymous access enabled
-- **Encrypted file password**: `HeadOfSecurity`
-
-## Learning Path
-
-**Attach to attacker container:**
+## Quick start inside the attacker
 ```bash
-docker exec -it de-ice-attacker bash
+docker exec -it week8-attacker bash
+bash /home/hacker/tools/recon.sh
+bash /home/hacker/tools/exploit.sh
 ```
-
-**Inside the Kali container:**
-
-1. **Automated recon**: `/root/tools/recon.sh`
-2. **Manual enumeration**: `nmap -sC -sV target-web`
-3. **FTP exploration**: `ftp target-ftp` (anonymous/anonymous)
-4. **SSH brute force**: `hydra -L users.txt -P passwords.txt 172.20.0.3 ssh`
-5. **Exploitation**: `/root/tools/exploit.sh`
-
-## Documentation
-
-- [WALKTHROUGH.md](WALKTHROUGH.md) - Walkthrough & solutions
-- [LAB-GUIDE.md](LAB-GUIDE.md) - Lab guide
-- [PENETRATION-TESTING-STRATEGY.md](PENETRATION-TESTING-STRATEGY.md) - Educational methodology guide
-- [COMMAND-REFERENCE.md](COMMAND-REFERENCE.md) - Plain English explanation of all commands used
-- [LINUX-BASICS.md](LINUX-BASICS.md) - Essential Linux crash course for beginners
-
-## Benefits over Custom Build
-
-✅ **Fast deployment** (pull vs build)  
-✅ **Small footprint** (optimized images)  
-✅ **Reliable** (maintained upstream images)  
-✅ **Simple** (no complex Dockerfile)  
-
-## Platform-Specific Setup
-
-- **All platforms:** Standard Docker Compose commands work universally
+Automated run + answers:
+```bash
+./scripts/solve-labs 8
+```
 
 ## Cleanup
-
 ```bash
-docker compose down
+docker compose down -v     # from labs/week8
+# or: ./scripts/lab down 8
 ```
 
-## Security Notice
-
-**Educational use only in isolated lab environments.**
+**Ethics:** Educational use only, isolated Docker network. Every cred/service
+is fake and local; testing real systems requires written authorization.

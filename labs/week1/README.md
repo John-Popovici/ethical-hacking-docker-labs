@@ -1,90 +1,65 @@
-# Docker Compose: Network Security Toolkit
+# Week 1: Setup & Security Toolkit
 
-This repository contains a `docker-compose.yaml` file that sets up a Network Security Toolkit with HAProxy, Wireshark, and Security Utilities. The provided `docker-compose.yaml` file creates a custom Docker network and connects all services to it.
+## What this lab is
+A working "network security toolkit" workstation: a browser-accessible
+**Wireshark** desktop behind **HAProxy**, plus a real **Kali attacker shell**
+with the command-line tools used all semester. You verify the environment,
+learn the network layout, and make your first capture.
 
-## Services
+- **Study guide (full answers):** [LAB-GUIDE.md](LAB-GUIDE.md) — read it for
+  what each service does, exact answers, and exam review.
+- **Network:** `custom_network` `192.168.1.0/24` (isolated Docker bridge).
 
-1. **proxy** (HAProxy): A high-performance and highly-robust TCP/HTTP load balancer. The configuration file is mapped from the local `haproxy.cfg` file.
-2. **wireshark** (ffeldhaus/wireshark): A Docker container running Wireshark with Xpra for remote access. It is connected to the proxy service and uses the same network.
-3. **attacker** (ghcr.io/michael-borck/ethical-base): The shared Kali-based attacker workstation with the command-line security tools (nmap, hydra, nikto, netcat, curl, and more).
+## Easy launch
+From the repo root:
 
-## Usage
-
-1. Install [Docker](https://www.docker.com/) and [Docker Compose](https://docs.docker.com/compose/).
-2. Clone this repository:
-```
-git clone https://github.com/michael-borck/ethical-hacking-docker-labs.git
-```
-3. Change to this lab's directory:
-```
-cd ethical-hacking-docker-labs/labs/week1
-```
-4. Create and start the services with Docker Compose:
-```
-docker-compose up -d
+```bash
+./start.sh                 # choose week 1
+# or, without the menu:
+LAB_WEEK=1 ./start.sh      # or: make run-week1
 ```
 
-## Service Configuration
+Only one lab runs at a time; the launcher stops any other week first.
 
-### Proxy (HAProxy)
+The base image is pulled automatically. To build it locally instead (offline or
+customised tools): `make build-base`.
 
-- **IP address**: 192.168.1.2
-- **Port**: 14500
-- **Configuration file**: `./haproxy.cfg`
+## Services & access
 
-### Wireshark
+| Service | Container | Address | Access |
+|---|---|---|---|
+| HAProxy (published entry point) | `week1-proxy` | `192.168.1.2:14500` | host `https://localhost:14500` |
+| Wireshark (Xpra web desktop) | `week1-wireshark` | `192.168.1.3:14500` | via HAProxy only |
+| Attacker workstation (Kali) | `week1-attacker` | `192.168.1.4` | `connect` in launcher, or `docker exec -it week1-attacker bash` |
 
-- **IP address**: 192.168.1.3
-- **Access password**: "wireshark"
-- **Captured files**: Stored in the local `./caps` directory
+Open **https://localhost:14500** in your browser (wait ~10 seconds after
+launch for Xpra to finish starting). Accept the self-signed certificate warning
+and enter the Xpra password **`wireshark`** (override with
+`LAB_WIRESHARK_PASSWORD` in a `.env` file). Captures placed in `./data` are
+mounted at `/home/wireshark` inside Wireshark.
 
-### Attacker Workstation
+## Quick verification
+```bash
+# from the host:
+curl -k -I https://localhost:14500/ || true   # HAProxy/TLS endpoint answers
 
-- **Image**: `ghcr.io/michael-borck/ethical-base`
-- **Container name**: `week1-attacker`
-- **Tools**: nmap, hydra, nikto, netcat, curl, and the rest of the CLI toolkit
-
-## Custom Network Configuration
-
-- **Network name**: custom_network
-- **Driver**: bridge
-- **Subnet**: 192.168.1.0/24
-
-## Stopping and Removing Services
-
-To stop and remove the services, use the following command:
-
-```
-docker-compose down
-```
-
-## Connecting to the Wireshark Container
-
-To access the Wireshark container remotely, follow these steps:
-
-1. Open your web browser and go to `http://localhost:14500`.
-
-2. You will be prompted to enter the Xpra username and password. Use the following credentials:
-
-   - **Username**: wireshark
-   - **Password**: wireshark
-
-3. After successful authentication, you will be able to access the Wireshark interface remotely.
-
-Please note that the Wireshark container is connected to the proxy service, which listens on port 14500. Make sure the proxy service is up and running before attempting to connect to the Wireshark container.
-
-## Connecting to the Attacker Workstation
-
-Open a terminal and run the following command to get a shell on the Kali-based
-attacker box, where the command-line security tools are installed:
-
-```
+# inside the attacker:
 docker exec -it week1-attacker bash
+nmap --version | head -1
+hydra -h 2>&1 | head -1
+python3 --version
 ```
 
-From here you can use nmap, hydra, nikto, netcat, curl, and more. If you launched
-the lab with `./start.sh`, just type `connect` instead.
+Automated checks and answer extraction:
 
-## License
+```bash
+./scripts/solve-labs 1
+```
 
-This project is released under the MIT License. See the [LICENSE](LICENSE) file for details.
+## Cleanup
+```bash
+./scripts/lab down 1     # or: make stop-all
+```
+
+**Ethics:** isolated lab only. Only scan/capture systems you own or have
+written authorization to test.

@@ -1,288 +1,266 @@
-# Week 5: System and Network Enumeration — Lab Guide
+# Week 5 Study Guide — System & Network Enumeration (full answers)
 
-Name: ______________________   Date: ____________   Partner: __________________
+## 1. What this lab is
 
----
+Enumeration comes after host discovery and port scanning: you query each
+service to learn *what it is and what it knows*. This lab runs four classic
+enterprise services on isolated `enum_net` (`172.22.0.0/24`):
 
-## **Before We Start (5 minutes)**
+| Host | IP | Service | Credentials / notes |
+|---|---|---|---|
+| `attacker` | `172.22.0.2` | Kali workstation | all tools preinstalled |
+| `ldap` | `172.22.0.10` | OpenLDAP (`dc=enum,dc=lab`) | anonymous search enabled; admin DN `cn=admin,dc=enum,dc=lab` / `admin` |
+| `ldap-admin` | `172.22.0.11` | phpLDAPadmin web UI | http://localhost:14081 |
+| `mysql` | `172.22.0.12` | MySQL 8.0.43, `employees` db | `root` / `enumR0ot` |
+| `smb` | `172.22.0.13` | Samba shares `public`, `staff` | `jdoe` / `Summer2024!`; public anonymous |
+| `snmp` | `172.22.0.14` | SNMP simulator (community `public`) | router `enum-edge-router-01` |
+| `netshoot` | `172.22.0.15` | network toolbox | — |
 
-### **Important Rules**
-✅ **DO:** Only enumerate inside this Docker lab network (`172.22.0.0/24`)
-✅ **DO:** Write down what you find — this lab guide is your report
-✅ **DO:** Ask for help if a command errors or a service will not respond
-✅ **DO:** Treat every leaked credential as a real finding to report
-❌ **DON'T:** Point these tools at any network you do not own
-❌ **DON'T:** Reuse a password you discover on a real account
-❌ **DON'T:** Skip SNMP because it is "just UDP" — it leaks a lot
-❌ **DON'T:** Share found credentials outside this lab
+**Launch:** from repo root `./start.sh` (choose 5), `LAB_WEEK=5 ./start.sh`, or
+`make run-week5`; enter attacker with `connect` or
+`docker exec -it week5-attacker bash`. Only one lab at a time. SMB 445/tcp and
+SNMP 161/udp are internal-only.
 
-### **Quick Setup**
-```bash
-# Step 1: build the shared Kali base once (from the repo root)
-make build-base
+## 2. Host and service discovery — answers
 
-# Step 2: start the lab
-cd labs/week5
-docker compose up -d
-
-# Step 3: wait ~30-60s for the attacker to install tools, then enter it
-docker exec -it week5-attacker bash
-
-# Step 4: confirm you can see the targets
-nmap -sn 172.22.0.0/24
-```
-
-**Check:** Do you see hosts at .2 .10 .11 .12 .13 .14 .15 ?  ✓ Yes  ✓ No
-
----
-
-## **Part 1: Host & Service Discovery (10 minutes)**
-
-### **Exercise 1.1: Who is alive?**
 ```bash
 nmap -sn 172.22.0.0/24
-```
-**How many hosts responded?** _________________
-
-### **Exercise 1.2: What services are open?**
-```bash
 nmap -sV -p389,445,3306 172.22.0.10 172.22.0.12 172.22.0.13
 nmap -sU -p161 172.22.0.14
 ```
-**Fill in the table:**
-| Host (IP)    | Port | Service name | Version |
-|--------------|------|--------------|---------|
-| 172.22.0.10  | 389  |              |         |
-| 172.22.0.12  | 3306 |              |         |
-| 172.22.0.13  | 445  |              |         |
-| 172.22.0.14  | 161  |              |  (SNMP) |
-
----
-
-## **Part 2: LDAP Enumeration (15 minutes)**
-
-### **Exercise 2.1: Anonymous directory search**
+Also NSE:
 ```bash
-ldapsearch -x -H ldap://172.22.0.10 -b dc=enum,dc=lab
+nmap -p389 --script ldap-search 172.22.0.10
+nmap -p445 --script smb-enum-shares,smb-os-discovery 172.22.0.13
+nmap -p3306 --script mysql-info 172.22.0.12 --script-args mysqluser=root,mysqlpass=enumR0ot
+nmap -sU -p161 --script snmp-sysdescr,snmp-interfaces 172.22.0.14
 ```
-**What is the organisation name in the directory?** _________________
+**Answers:**
+- **Hosts responding:** the 7 lab hosts `.2`, `.10`, `.11`, `.12`, `.13`,
+  `.14`, `.15` (plus Docker gateway `.1`). Attackers are `.2`; targets are
+  `.10`–`.15`.
+- **Open/service table:**
+  | Host (IP) | Port | Service | Version / detail |
+  |---|---|---|---|
+  | `172.22.0.10` | 389/tcp | LDAP | OpenLDAP 2.x (osixia/openldap 1.5.0) |
+  | `172.22.0.11` | 80/tcp (host 14081) | HTTP | phpLDAPadmin UI |
+  | `172.22.0.12` | 3306/tcp | MySQL | MySQL 8.0.43 |
+  | `172.22.0.13` | 445/tcp | SMB/CIFS | Samba (shares public, staff) |
+  | `172.22.0.14` | 161/udp | SNMP | SNMPv2c agent, community `public` |
 
-**How many `inetOrgPerson` (user) entries did you find?** _________________
+## 3. LDAP enumeration — full answers
 
-### **Exercise 2.2: Read specific attributes**
 ```bash
-ldapsearch -x -H ldap://172.22.0.10 -b dc=enum,dc=lab \
-  '(objectClass=inetOrgPerson)' cn mail title description
+ldapsearch -x -LLL -o ldif-wrap=no -H ldap://172.22.0.10 -b dc=enum,dc=lab
+ldapsearch -x -LLL -o ldif-wrap=no -H ldap://172.22.0.10 -b dc=enum,dc=lab \
+  '(objectClass=inetOrgPerson)' uid cn mail title description
+ldapsearch -x -LLL -o ldif-wrap=no -H ldap://172.22.0.10 \
+  -b 'ou=groups,dc=enum,dc=lab' cn member
 ```
-**List the usernames and their titles:**
-| uid          | cn (full name) | title |
-|--------------|----------------|-------|
-| jdoe         |                |       |
-| asmith       |                |       |
-| adminservice |                |       |
-| mharrison    |                |       |
+(The `-o ldif-wrap=no` keeps long `description` values on one line.)
 
-### **Exercise 2.3: The leaked credential 🎯**
-Look at the **`description`** attribute of the `adminservice` account.
+**Organisation/base:** base DN `dc=enum,dc=lab`; organisation/branding for the
+directory context is **EnumCorp** (`ou=people`, `ou=groups`).
 
-**What is the leaked backup password?** _________________________________
+**Users (`inetOrgPerson`) — 4 accounts:**
+| uid | cn (full name) | title | mail |
+|---|---|---|---|
+| `jdoe` | Jane Doe | Network Engineer | `jdoe@enum.lab` |
+| `asmith` | Alex Smith | Helpdesk Technician | `asmith@enum.lab` |
+| `adminservice` | Backup Service Account | Automated Backup Account | `adminservice@enum.lab` |
+| `mharrison` | Marcus Harrison | Chief Information Security Officer | `mharrison@enum.lab` |
 
-**Where else does the password appear (you'll confirm in Part 4)?**
-(Circle one)  MySQL / SNMP / nowhere else
+**🎯 Leaked backup password:** `adminservice`'s `description` says the nightly
+backup password is **`BaK-2024-c0ld!`**. Where else does it appear? **MySQL**
+(the `system_config` table `backup_pw` value).
 
-### **Exercise 2.4: Browse with a GUI**
-Open **http://localhost:14081** and log in with DN `cn=admin,dc=enum,dc=lab`,
-password `admin`. Navigate to `ou=groups` and back to `ou=people`.
+**Groups:**
+| Group cn | Members |
+|---|---|
+| `it-admins` | `uid=jdoe`, `uid=adminservice` |
+| `support` | `uid=asmith` |
+| `executives` | `uid=mharrison` |
 
-**Which group is `adminservice` a member of?** _________________
+**Which group is `adminservice` a member of?** **`it-admins`** (IT
+administrators with elevated directory access).
 
----
+**phpLDAPadmin GUI:** open `http://localhost:14081`; login DN
+`cn=admin,dc=enum,dc=lab`, password `admin`; browse `ou=groups` and
+`ou=people`. Confirms the same group membership visually.
 
-## **Part 3: SMB Enumeration (15 minutes)**
+## 4. SMB enumeration — full answers
 
-### **Exercise 3.1: List the shares (anonymous)**
 ```bash
 smbclient -L //172.22.0.13 -N
-```
-**List the shares you can see (name + comment):**
-| Share name | Type | Comment |
-|------------|------|---------|
-|            |      |         |
-|            |      |         |
-
-### **Exercise 3.2: Anonymous read of the public share**
-```bash
 smbclient //172.22.0.13/public -N -c 'ls; get WELCOME.txt -'
+smbclient //172.22.0.13/staff -U 'jdoe%Summer2024!' -c 'ls; get staff_roster.txt -'
+enum4linux 172.22.0.13        # or enum4linux-ng -A 172.22.0.13
 ```
-**What does the WELCOME.txt file say the share is for?**
-_________________________________
+**Shares visible (anonymous):**
+| Share | Type | Comment / access |
+|---|---|---|
+| `public` | Disk | anonymous read-only; contains `policy.txt`, `WELCOME.txt` |
+| `staff` | Disk | requires valid user (`jdoe`); contains `staff_roster.txt` |
 
-### **Exercise 3.3: Authenticated access to the staff share**
+(There may also be IPC$/print shares in `smbclient -L` output; the two
+interesting data shares are `public` and `staff`.)
+
+**WELCOME.txt answer:** EnumCorp **PUBLIC SHARE (read-only, anonymous)** —
+anyone on the internal network can read it; it explicitly says sensitive
+material is NOT here and points to the `staff` share requiring an account such
+as `jdoe`. It contains no secret itself (good hygiene lesson: public shares
+should never hold credentials).
+
+**Authenticated staff share:** yes, `jdoe` / `Summer2024!` can list/read it.
+`staff_roster.txt` repeats the staff directory and notes the backup password is
+documented in LDAP (`adminservice`) and should not also be stored in MySQL
+`system_config` — the correlation clue.
+
+**Wrong password result:** **Access is denied — `NT_STATUS_LOGON_FAILURE`**
+(no anonymous fallback on `staff`).
 ```bash
-smbclient //172.22.0.13/staff -U 'jdoe%Summer2024!' -c 'ls'
+smbclient //172.22.0.13/staff -U 'jdoe%WrongPass' -c 'ls'
+# tree connect failed: NT_STATUS_LOGON_FAILURE
 ```
-**Were you able to list files as jdoe?**  ✓ Yes  ✓ No
 
-**What happens if you use the WRONG password?** (Circle one)
-- It still lets you in (anonymous fallback)
-- Access is denied (NT_STATUS_LOGON_FAILURE)
+**enum4linux checks (all that apply):** **shares, user/group list, OS/workgroup
+info, password policy** — enum4linux does *not* enumerate running processes.
+(`enum4linux-ng` is the maintained Python alternative if `enum4linux` is
+missing; both are installed.)
 
-### **Exercise 3.4: enum4linux — one tool, lots of output**
+## 5. MySQL enumeration — full answers
+
 ```bash
-enum4linux 172.22.0.13        # if this is missing, run:  enum4linux-ng -A 172.22.0.13
+mysql --skip-ssl -h 172.22.0.12 -u root -p'enumR0ot'
 ```
-**enum4linux tries to pull (check all that apply):**
-- [ ] Share list
-- [ ] User/group list
-- [ ] OS / workgroup info
-- [ ] Password policy
-- [ ] Running processes
-
----
-
-## **Part 4: MySQL Enumeration (15 minutes)**
-
-### **Exercise 4.1: Connect and list databases**
-```bash
-mysql -h 172.22.0.12 -u root -p'enumR0ot'
-```
-At the `mysql>` prompt:
-```bash
+At `mysql>`:
+```sql
 SHOW DATABASES;
-```
-**Which databases exist?** _________________________________
-
-### **Exercise 4.2: Map the tables**
-```bash
 USE employees;
 SHOW TABLES;
-```
-**List the tables:** _________________________________
-
-### **Exercise 4.3: Find the sensitive data 🎯**
-```bash
+SELECT * FROM employees;
 SELECT * FROM system_config;
 SELECT * FROM salaries;
 ```
-**What `backup_pw` is stored in `system_config`?** _________________________________
+**Databases:** `information_schema`, `mysql`, `performance_schema`, `sys`,
+**`employees`** (the application DB).
 
-**Does it match the LDAP leak from Part 2.3?**  ✓ Yes (same password)  ✓ No
+**Tables in `employees`:** `departments`, `employees`, `salaries`,
+`system_config`.
 
-**Why is the `salaries` table a problem to leave exposed?**
-_________________________________
+**`system_config` values:**
+| cfg_key | cfg_value |
+|---|---|
+| `smtp_relay` | `smtp.internal.enum.lab` |
+| `backup_user` | `adminservice` |
+| `backup_pw` | **`BaK-2024-c0ld!`** |
+| `admin_portal` | `https://admin.enum.lab` |
+| `helpdesk_phone` | `+1-555-0144` |
 
----
+**Does `backup_pw` match the LDAP leak?** **Yes — `BaK-2024-c0ld!` is the same
+password** found in `adminservice`'s LDAP `description`.
 
-## **Part 5: SNMP Enumeration (15 minutes)**
+**Employees table:** 5 rows — `jdoe` Jane Doe (IT, Network Engineer),
+`asmith` Alex Smith (Support, Helpdesk Technician), `adminservice` Backup
+Service Account (IT, Automated Backup Account), `mharrison` Marcus Harrison
+(Executive, CISO), `ckent` Clark Kent (Editorial, Staff Writer — extra employee
+not in LDAP).
 
-### **Exercise 5.1: Walk the agent**
+**Why `salaries` is a problem:** it contains confidential payroll data
+(`annual_salary`, `bank_account`, `confidential=TRUE`) for 5 employees; leaving
+it reachable via a default/weak root credential is direct PII/financial
+confidentiality and fraud risk. Summary: 98000/54000/61000/240000/47000 annual
+salaries with full bank account strings.
+
+## 6. SNMP enumeration — full answers
+
+> **MySQL client note:** Kali ships the MariaDB `mysql` client. MySQL 8's
+> auto-generated self-signed TLS certificate makes the client fail with
+> `ERROR 2026 (HY000): TLS/SSL error: self-signed certificate in certificate
+> chain`. Add `--skip-ssl` to every `mysql` command in this lab
+> (`mysql --skip-ssl -h 172.22.0.12 -u root -penumR0ot`).
+
+Use numeric OIDs (`-On`) and empty `MIBS` so no downloadable MIB package is
+needed (Kali's base MIBs are enough for names, but numeric works offline):
 ```bash
-snmpwalk -v2c -c public 172.22.0.14
+MIBS= snmpwalk -v2c -c public -On 172.22.0.14 1.3.6.1.2.1.1
+MIBS= snmpwalk -v2c -c public -On 172.22.0.14 1.3.6.1.2.1.2.2.1.2
+snmpget -v2c -c public 172.22.0.14 1.3.6.1.2.1.1.1.0
+snmpget -v2c -c public 172.22.0.14 1.3.6.1.2.1.1.5.0
 ```
-**This worked with the community string `public`. Is that good security?**
-(Circle one)  Yes — it's convenient  /  No — it's a weak default
+**Device profile answers:**
+| Field | Value |
+|---|---|
+| sysDescr | `Cisco IOS Software, ENUM-2901 Software (15.7(3)M3), RELEASE SOFTWARE (fc2)...` (Cisco IOS, ENUM-2901) |
+| sysName | `enum-edge-router-01` |
+| sysContact | `noc@enum.lab` |
+| sysLocation | `HQ Datacenter - Rack 12 - Edge Rack` |
+| sysUpTime | `684512340` TimeTicks (79 days, 5:25:23.40) |
+| sysServices | `78` |
 
-### **Exercise 5.2: Read system information**
+**What kind of device?** **Router** (Cisco IOS edge router). **Interfaces
+reported:** **4** — `GigabitEthernet0/0`, `GigabitEthernet0/1`, `Serial0/0/0`,
+`Null0` (ifDescr OIDs ending .1–.4; ifNumber is 4).
+
+**Is community `public` good security?** **No — it is a weak default.** SNMPv1/v2c
+sends the community string in cleartext (like a password), and `public` is the
+factory default; read access leaks device model, uptime, contact, interfaces —
+useful reconnaissance and potential pivot info. Use SNMPv3 auth/priv,
+long non-default credentials, ACLs, and disable SNMP where not needed.
+
+## 7. Correlate and report — model answers
+
+**Chain from `public` SNMP to payroll:**
+1. SNMP with `public` reveals router/device details and contact `noc@enum.lab`.
+2. LDAP anonymous search reveals `adminservice` account and its `description`
+   leaks the backup password **`BaK-2024-c0ld!`**.
+3. MySQL `employees.system_config` repeats **`BaK-2024-c0ld!`** as `backup_pw`
+   (credential reuse / poor secret hygiene).
+4. That password (and the exposed staff share / `jdoe` credentials) could grant
+   access to SMB resources or backup systems; in a real engagement credential
+   reuse could escalate from a public share to payroll data (`salaries`).
+
+**One hardening fix per service:**
+| Service | Fix |
+|---|---|
+| LDAP | Disable anonymous bind/search; remove secrets from `description`; least-privilege ACLs; strong admin passwords; TLS (LDAPS) |
+| SMB | Disable/limit anonymous shares; strong unique passwords + least privilege; require SMB signing; no sensitive data in public shares |
+| MySQL | Restrict network exposure/firewall; strong unique root/app credentials; least-privilege DB users; encrypt/audit sensitive tables |
+| SNMP | Disable v1/v2c `public`/default communities; use SNMPv3 authPriv; ACLs; monitor/segment management plane |
+
+## 8. Ethics — answers
+| Scenario | Legal? |
+|---|---|
+| Enumerating this Docker lab | **LEGAL** (authorized isolated lab) |
+| Running `snmpwalk -c public` against your home router | **ILLEGAL/unethical without authorization** — you don't own/control the ISP equipment? Only test equipment you own or are authorized to test; a home router you own is yours, but unauthorized third-party devices are not. Model answer for the lab: only test your own/authorized equipment. |
+| `ldapsearch` on a company's server because it answered anonymously | **ILLEGAL** without authorization — open access does not create consent |
+| Enumerating a system named in your signed engagement scope | **LEGAL** |
+| Using a password you found to log into a real account | **ILLEGAL** unless explicitly authorized as part of the engagement/test account |
+| Dumping a client's `salaries` table to your personal laptop | **ILLEGAL** — violates scope/data handling; evidence must be controlled and minimized |
+
+**Scenario answer:** Do **not** send the password to a classmate over Discord;
+report it via the lab/engagement channel, keep client data confidential, and
+treat leaked credentials as sensitive findings (rotate/notify per RoE). Sharing
+credentials or engagement data outside the authorized channel violates
+confidentiality and the client's trust.
+
+## 9. Quick quiz — answers
+1. **B** — enumeration comes after discovery/scanning.
+2. **A** — `ldapsearch -x` uses simple authentication and anonymous bind when no
+   `-D`/password is supplied.
+3. **B** — `smbclient -L //host -N` lists shares anonymously (the `-L` flag
+   must come before `//host` in standard syntax; the option order shown in the
+   quiz is the anonymous-list command).
+4. **B** — the community string acts most like a **password**.
+5. **True** — weak SNMP community strings expose model, uptime, contact and
+   interfaces.
+6. **B** — `SHOW TABLES;` lists tables in the current database.
+
+## 10. Automated answer extraction
 ```bash
-snmpget -v2c -c public 172.22.0.14 1.3.6.1.2.1.1.1.0   # sysDescr
-snmpget -v2c -c public 172.22.0.14 1.3.6.1.2.1.1.5.0   # sysName
-snmpget -v2c -c public 172.22.0.14 1.3.6.1.2.1.1.4.0   # sysContact
-snmpget -v2c -c public 172.22.0.14 1.3.6.1.2.1.1.6.0   # sysLocation
+./scripts/solve-labs 5
 ```
-**Fill in the device profile:**
-| Field        | Value you found |
-|--------------|-----------------|
-| sysDescr (vendor/model) |          |
-| sysName      |                 |
-| sysContact   |                 |
-| sysLocation  |                 |
-
-**What kind of device is this?** (Circle one)  Router / Server / Printer / Switch
-
-### **Exercise 5.3: Interfaces**
-```bash
-snmpwalk -v2c -c public 172.22.0.14 IF-MIB::ifDescr
-```
-**How many interfaces does it report?** _________________
-
----
-
-## **Part 6: Correlate & Report (10 minutes)**
-
-### **Exercise 6.1: Connect the dots**
-The same secret appeared in **two** services. Describe the chain an attacker
-could follow from "SNMP responds to `public`" all the way to sensitive payroll:
-
-1. SNMP gives device/contact info → reveals `noc@enum.lab`.
-2. _________________  (what LDAP leaked)
-3. _________________  (where MySQL repeated it)
-4. _________________  (what SMB access that password may grant)
-
-### **Exercise 6.2: Fix it — recommendations**
-For each service, write one hardening recommendation:
-| Service | One thing to fix |
-|---------|------------------|
-| LDAP    |                  |
-| SMB     |                  |
-| MySQL   |                  |
-| SNMP    |                  |
-
----
-
-## **Ethics (5 minutes)**
-
-Mark each scenario LEGAL or ILLEGAL:
-
-| Scenario                                                              | Legal? |
-|-----------------------------------------------------------------------|--------|
-| Enumerating this Docker lab                                           |        |
-| Running `snmpwalk -c public` against your home router                 |        |
-| `ldapsearch` on a company's server because it answered anonymously    |        |
-| Enumerating a system named in your signed engagement scope            |        |
-| Using a password you found to log into a real account                 |        |
-| Dumping a client's `salaries` table to your personal laptop           |        |
-
-**Scenario:** During the lab you recover the `adminservice` backup password.
-A classmate asks you to send it to them over Discord. What do you do and why?
-_______________________________________________________________
-
----
-
-## **Quick Quiz (5 minutes)**
-
-1. **What does enumeration come AFTER?**
-   - A) Reporting
-   - B) Discovery / scanning
-   - C) Exploitation
-   - D) Cleanup
-
-2. **`ldapsearch -x` uses which bind method by default (no -D given)?**
-   - A) Simple + anonymous
-   - B) SASL/GSSAPI
-   - C) TLS client cert
-   - D) None — it always needs a password
-
-3. **Which command lists SMB shares anonymously?**
-   - A) `smbclient //host -L`
-   - B) `smbclient -L //host -N`
-   - C) `smbwalk //host`
-   - D) `nmap --script smb-all //host`
-
-4. **The SNMP community string acts most like a…**
-   - A) Username
-   - B) Password
-   - C) Port number
-   - D) MAC address
-
-5. **True/False: A weak SNMP community string can expose the device model, uptime, contacts and interfaces.**
-   - True / False
-
-6. **Which MySQL statement lists the tables in the current database?**
-   - A) `LIST TABLES;`
-   - B) `SHOW TABLES;`
-   - C) `DESCRIBE DB;`
-   - D) `SELECT * FROM tables;`
-
----
-**Total lab time ≈ 95 minutes.**  Keep this lab guide as your engagement record.
-
+The solver starts the stack, runs LDAP/SMB/MySQL/SNMP queries from
+`week5-attacker`, extracts users/groups, the leaked backup password, shares
+and staff roster, database/system_config/salaries, SNMP device facts and
+interface count, and writes `answers/week5.json`.

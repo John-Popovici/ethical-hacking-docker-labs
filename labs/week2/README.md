@@ -28,14 +28,16 @@ uphold. Plan on roughly 60–90 minutes of reading and discussion.
 ## Setup
 This week requires **no Docker** and no software installation. To complete it:
 
-1. Read this README end to end (~30 min).
-2. Open `discussion-guide.md` and work through it on your own or in a small
-   group (~45 min): discuss the case studies, complete the rules-of-engagement
-   activity, answer the quiz, and reflect on the "What would you do?" dilemma.
-3. Open `rules-of-engagement-template.md` and fill it in for the fictional
-   company described in the discussion guide (~15 min).
+1. Read this README and the complete answer guide [LAB-GUIDE.md](LAB-GUIDE.md)
+   (~30 min).
+2. Work through the case studies, engagement-lifecycle flow, ethics codes, and
+   quick quiz in `LAB-GUIDE.md` (~45 min). Every question has a full model
+   answer for exam revision.
+3. Study the completed Rules of Engagement worked example in
+   `rules-of-engagement-template.md` for the fictional company Acme Logistics.
 
 That is it — pen, paper, and honest conversation are the only tools you need.
+An automated static answer key is available with `./scripts/solve-labs 2`.
 
 ## The Legal Framework: The Computer Fraud and Abuse Act
 
@@ -282,16 +284,16 @@ think matters most and defend it. Decide now which duty — to *society*, to the
 *client*, to the *profession*, or to the *public* — you would rank first, and
 why.
 
-### Activity 4 — Discussion guide and RoE template (30 min)
-Complete `discussion-guide.md` (case studies, RoE activity, dilemma, quiz) and
-fill in `rules-of-engagement-template.md` for the fictional company
-"Acme Logistics." Keep both — they form the basis of the
-week 3 proposal-writing exercise.
+### Activity 4 — Answer guide and RoE worked example (30 min)
+Read the complete model answers in `LAB-GUIDE.md` (case studies, engagement
+lifecycle, ethics codes, dilemma, quiz) and study the completed Rules of
+Engagement worked example in `rules-of-engagement-template.md` for Acme
+Logistics. The RoE format is the basis of the Week 3 proposal-writing exercise.
 
 ## Cleanup
-There is nothing to tear down this week — no containers, no networks. Save your
-completed discussion guide and Rules of Engagement document; you will reuse the
-RoE format for the written authorization step of every later lab.
+There is nothing to tear down this week — no containers, no networks. Review
+the answer guide and Rules of Engagement worked example; you will reuse the RoE
+format for the written authorization step of every later lab.
 
 **Ethics**: This entire week *is* the ethics lesson. The one rule to carry into
 every following week: no system is tested without explicit, written

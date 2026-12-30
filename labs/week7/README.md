@@ -1,101 +1,63 @@
-# Ethical Hacking Lab
+# Week 7: Web Application Vulnerabilities — DVWA & OWASP Juice Shop
 
-This repository contains a Docker Compose configuration to set up the required Docker containers for the Ethical Hacking Lab. This environment provides a comprehensive set of tools and services for hands-on learning and experimentation in network security.
+## What this lab is
+A hands-on web-application security lab with two intentionally vulnerable
+training apps — **DVWA** and **OWASP Juice Shop** — plus supporting network and
+identity services for exploration. You practise finding/exploiting SQL
+injection and cross-site scripting (XSS) and understand the fixes.
 
-## Prerequisites
+- **Full study guide with all answers:** [LAB-GUIDE.md](LAB-GUIDE.md)
+- **Network:** `security_net` `172.20.0.0/24` (isolated Docker bridge)
 
-Before you begin, ensure you have the following installed on your system:
-- Docker
-- Docker Compose
+## Easy launch
+From the repo root:
+```bash
+./start.sh                 # choose week 7
+LAB_WEEK=7 ./start.sh      # direct
+make run-week7             # headless start
+```
+Only one lab runs at a time. Enter the attacker with `connect` or:
+```bash
+docker exec -it week7-attacker bash
+```
 
-## Getting Started
+## Services & access
 
-1. Clone this repository:
+| Service | Container | URL / host port | Notes |
+|---|---|---|---|
+| Attacker / Kali | `week7-attacker` | `172.20.0.4` | `docker exec -it week7-attacker bash` |
+| OWASP Juice Shop | `week7-juice-shop` | http://localhost:3012 (`http://juice-shop:3000` inside lab) | Node.js vulnerable shop; v20.1.1 |
+| DVWA | `week7-dvwa` | http://localhost:8085 (`http://dvwa` inside lab) | login `admin` / `password`; first visit `/setup.php` → Create/Reset Database |
+| DVWA database | `week7-dvwa-db` | internal | MariaDB for DVWA |
+| Wireshark (browser desktop) | `week7-wireshark` | http://localhost:3000 | login `analyst` / `labpass` |
+| Ubuntu desktop | `week7-ubuntu-desktop` | http://localhost:6080 | login `analyst` / `labpass` |
+| OpenLDAP | `week7-ldap` | `ldap://localhost:10389` | admin password `admin`, domain `example.org` |
+| MailHog | `week7-mailhog` | http://localhost:8025, SMTP 1025 | email testing |
+| MySQL | `week7-mysql` | `mysql --skip-ssl -h 127.0.0.1 -P 13306 -u user -p` (password `userpassword`) | database `exampledb` |
+| Telnet | `week7-telnet` | `telnet localhost 2323` | cleartext legacy protocol |
+| Workstation / netshoot | `week7-workstation`, `week7-netshoot` | internal | auxiliary CLIs |
 
-   ```
-   git clone https://github.com/michael-borck/ethical-hacking-docker-labs.git
-   ```
+`LAB_GUI_USER` / `LAB_GUI_PASSWORD` override the Wireshark/desktop login (put
+them in a git-ignored `.env` in this folder).
 
-2. Navigate to this lab's directory:
+## First visit to DVWA
+Open http://localhost:8085 → click **Create / Reset Database** on `/setup.php`
+→ log in with **admin / password** → set **DVWA Security → Low** for the
+introductory SQLi/XSS exercises.
 
-   ```
-   cd ethical-hacking-docker-labs/labs/week7
-   ```
+## Automated run + answers
+```bash
+./scripts/solve-labs 7
+```
+It starts the stack, initialises DVWA, verifies Juice Shop SQLi login, tests
+DVWA low-security SQLi/reflected XSS, checks Wireshark authentication, and
+writes `answers/week7.json`.
 
-3. Start the Docker environment:
+## Cleanup
+```bash
+docker compose down -v     # from labs/week7
+# or: ./scripts/lab down 7
+```
 
-   ```
-   docker-compose up -d
-   ```
-
-   This command will download the necessary images and start all the containers.
-
-   **Note:** The initial setup may take several minutes to complete, as Docker needs to pull all the required images. Subsequent starts will be much quicker, typically taking only a few seconds to bring up or down the entire environment.
-
-4. Once all containers are running, you can access the various services as described in the "Available Services" section below.
-
-## Available Services
-
-| Service Name   | Description                                            | Access Method                                           |
-|----------------|--------------------------------------------------------|----------------------------------------------------------|
-| Wireshark      | Network protocol analyser                              | `http://localhost:3000` — log in `analyst` / `labpass`   |
-| Workstation    | Basic Alpine Linux workstation                         | `docker exec -it workstation sh`                         |
-| Attacker       | Kali-based attacker workstation (CLI security tools)   | `docker exec -it week7-attacker bash`                    |
-| Netshoot       | Network troubleshooting container                      | `docker exec -it netshoot sh`                            |
-| Ubuntu Desktop | Ubuntu XFCE desktop in your browser                    | `http://localhost:6080` — log in `analyst` / `labpass`   |
-| OpenLDAP       | LDAP server                                            | `ldap://localhost:10389`                                 |
-| MailHog        | Email testing tool                                     | `http://localhost:8025`                                  |
-| MySQL          | MySQL database server                                  | `mysql -h localhost -P 13306 -u user -p`                 |
-| Telnet         | Telnet server                                          | `telnet localhost 2323`                                  |
-| OWASP Juice Shop | Web application security training platform           | `http://localhost:3012`                                  |
-| DVWA           | Damn Vulnerable Web Application                        | `http://localhost:8085` — first visit `/setup.php`, click Create Database |
-
-## Usage Guidelines
-
-1. **Wireshark**: Access the web-based Wireshark interface to analyse network traffic.
-
-2. **Workstation, Attacker, and Netshoot**: Use these containers for various command-line operations and network troubleshooting. Access them using the `docker exec` command as shown in the table above.
-
-3. **Ubuntu Desktop**: Open `http://localhost:6080` in your browser for a graphical Linux environment — no VNC client needed. Log in with **`analyst` / `labpass`** (override via `LAB_GUI_USER` / `LAB_GUI_PASSWORD` in a `.env` file).
-
-4. **OpenLDAP**: Use this for experimenting with LDAP authentication and directory services.
-
-5. **MailHog**: A useful tool for testing email functionality without sending real emails.
-
-6. **MySQL**: Practice database security concepts and SQL injection prevention.
-
-7. **Telnet**: Use for learning about insecure protocols and practising secure alternatives.
-
-8. **OWASP Juice Shop and DVWA**: These intentionally vulnerable web applications are excellent for practising web application security techniques.
-
-## Security Notice
-
-This environment contains intentionally vulnerable applications and services for educational purposes. Do not deploy this in a production environment or on a public network. Always use this setup in a controlled, isolated environment.
-
-## Troubleshooting
-
-If you encounter any issues:
-
-1. Ensure all containers are running:
-   ```
-   docker-compose ps
-   ```
-
-2. Check container logs:
-   ```
-   docker-compose logs [service_name]
-   ```
-
-3. Restart the environment:
-   ```
-   docker-compose down
-   docker-compose up -d
-   ```
-
-## Contributing
-
-We welcome contributions to improve this learning environment. Please submit pull requests or open issues on the GitHub repository.
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+**Ethics:** isolated lab, intentionally vulnerable apps. Never test web
+applications you do not own or have written authorization to test.

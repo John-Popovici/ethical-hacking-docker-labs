@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate an SVG network map for each module from docker-compose.yml.
 
-The topology is read live from `docker compose --profile module-NN config`, so the
-diagrams never drift from the actual labs. Output: docs/diagrams/module-NN.svg
+The topology is read live from `docker compose config` for each week, so the
+diagrams never drift from the actual labs. Output: docs/diagrams/week-NN.svg
 (theme-aware, matches the lab design system).
 
 Usage:  python3 tools/gen-netmap.py            # all modules
