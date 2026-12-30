@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Automated lab runner + answer extractor for the ethical-hacking labs.
+
+Usage:
+    ./scripts/solve-labs [WEEK ...] [--json OUT.json] [--keep-up] [--no-build] [--no-save]
+
+    ./scripts/solve-labs 4            # solve week 4
+    ./scripts/solve-labs 04           # leading zero is accepted
+    ./scripts/solve-labs all          # solve every week, one at a time
+    ./scripts/solve-labs all --json answers/all.json
+
+The runner starts each lab with the same compose files as ./start.sh, then
+runs that week's extractor (labs/weekN/solution/solve.py inside the attacker
+for weeks 3-11; host checks for weeks 1 and 12; a static key for the docs-only
+week 2). Results are printed and saved to answers/weekN.json by default.
+"""
+import argparse
+import datetime
+import html
+import http.cookiejar
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ANSWERS_DIR = os.path.join(ROOT, "answers")
+ENGINE = os.environ.get("CONTAINER_ENGINE", "")
+
+
+def out(msg):
+    print(msg, flush=True)
+
+
+def _cmd_ok(cmd, timeout=15):
+    try:
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout).returncode == 0
+    except Exception:
+        return False
+
+
+def ensure_engine_access():
+    """Pick an engine and transparently re-exec under `sg docker` if needed."""
+    global ENGINE
+    if not ENGINE:
+        ENGINE = "docker" if shutil.which("docker") else ("podman" if shutil.which("podman") else "")
+    if not ENGINE:
+        sys.exit("Neither Docker nor Podman was found on this machine.")
+    if ENGINE == "docker" and not _cmd_ok(["docker", "info"]):
+        if not os.environ.get("EH_SOLVE_SG") and shutil.which("sg") and _cmd_ok(["sg", "docker", "-c", "docker info"]):
+            os.environ["EH_SOLVE_SG"] = "1"
+            cmd = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
+            os.execvp("sg", ["sg", "docker", "-c", " ".join(shlex.quote(c) for c in cmd)])
+        sys.exit(
+            "Docker daemon is not reachable from this shell. Either log in again (docker group) "
+            "or run: sg docker -c './scripts/solve-labs ...' — or use CONTAINER_ENGINE=podman."
+        )
+    if ENGINE == "podman" and not _cmd_ok(["podman", "info"]):
+        sys.exit("Podman is not ready (on macOS/Windows: podman machine start).")
+
+
+def resolve_compose():
+    global ENGINE
+    ensure_engine_access()
+    if ENGINE == "docker":
+        if _cmd_ok(["docker", "compose", "version"]):
+            return ["docker", "compose"]
+        if shutil.which("docker-compose"):
+            return ["docker-compose"]
+        sys.exit("Docker Compose is not available.")
+    if _cmd_ok(["podman", "compose", "version"]):
+        return ["podman", "compose"]
+    if shutil.which("podman-compose"):
+        return ["podman-compose"]
+    if shutil.which("docker-compose"):
+        return ["docker-compose"]
+    sys.exit("No Compose front-end found for Podman (install podman-compose).")
+
+
+COMPOSE = None
+
+
+def week_dir(n):
+    return os.path.join(ROOT, "labs", f"week{n}")
+
+
+def has_compose(n):
+    d = week_dir(n)
+    return os.path.isfile(os.path.join(d, "docker-compose.yml")) or os.path.isfile(
+        os.path.join(d, "docker-compose.yaml")
+    )
+
+
+def compose(n, args, timeout=900, check=False):
+    p = subprocess.run(COMPOSE + args, cwd=week_dir(n), capture_output=True, text=True, timeout=timeout)
+    if check and p.returncode != 0:
+        raise RuntimeError(
+            f"compose {' '.join(args)} failed for week {n}:\n{p.stdout[-1000:]}\n{p.stderr[-1500:]}"
+        )
+    return p
+
+
+def down_other_labs(except_week=None):
+    for w in range(1, 13):
+        if w == except_week or not has_compose(w):
+            continue
+        compose(w, ["down", "--remove-orphans", "-v"], timeout=180)
+
+
+def up_week(n, build=True):
+    args = ["up", "-d"] + (["--build"] if build else [])
+    out(f"==> Starting week {n} ({' '.join(COMPOSE)} { ' '.join(args)})")
+    p = compose(n, args, timeout=1200)
+    if p.returncode != 0:
+        raise RuntimeError(
+            f"Could not start week {n}:\n{p.stdout[-1500:]}\n{p.stderr[-2500:]}"
+        )
+
+
+def exec_attacker(n, cmd, timeout=600):
+    p = compose(n, ["exec", "-T", "attacker"] + cmd, timeout=timeout)
+    return p
+
+
+def wait_port(host, port, timeout=120):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                return True
+        except OSError:
+            time.sleep(1)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Week-specific host extractors
+# ---------------------------------------------------------------------------
+
+W2_ANSWERS = {
+    "week": "Week 2 — Ethics & Law (docs only, no containers)",
+    "cfaa_key_word": "authorization",
+    "protected_computer": "essentially any computer connected to interstate/foreign commerce — practically every internet-connected system",
+    "without_authorization_vs_exceeding": "without authorization = no right to access at all; exceeding authorized access = a valid account/permission used to reach data or areas not permitted (Van Buren narrowed this to specific areas/data)",
+    "two_consequences": ["criminal penalties (misdemeanour/felony, prison)", "civil liability/losses, plus career/certification loss"],
+    "engagement_lifecycle": ["1 Pre-engagement", "2 Scoping", "3 Rules of Engagement", "4 Execution", "5 Reporting", "6 Closeout"],
+    "artefacts": {
+        "Pre-engagement": "NDA + MSA, goal and test type",
+        "Scoping": "asset/scope list and testing window",
+        "Rules of Engagement": "signed RoE: permitted/prohibited techniques, contacts, escalation",
+        "Execution": "findings/evidence log",
+        "Reporting": "final report with severity, reproduction, remediation",
+        "Closeout": "secure deletion/closeout confirmation and lessons learned",
+    },
+    "case_studies": {
+        "helpful_researcher": "illegal/unethical: Maya accessed other patients' records without authorization; good intent and easy access are not defences (responsible disclosure does not undo unauthorized access).",
+        "curious_operator": "illegal/unethical outside written scope: scanme.nmap.org is explicitly authorized for scanning; employer/customer systems need written authorization even from the office network.",
+        "eager_bug_hunter": "illegal/unethical: retailer had no bounty program/authorization; dumping user rows is unauthorized access, and demanding payment with a publication threat resembles extortion.",
+    },
+    "dilemma_sequence": ["C call the emergency contact now", "E document timestamp/request/recovery", "F stop testing the app until cleared"],
+    "quiz": {
+        "1": "B — authorization",
+        "2": "B — using valid access for data/systems not authorized",
+        "3": "C — agreeing assets, services and time windows in/out of scope",
+        "4": "C — securely delete at closeout and confirm",
+        "5": "B — protect public, act honestly, only authorized work",
+    },
+    "acme_logistics_scope": {
+        "in_scope": [
+            "www.acme-logistics.example (public website, engagement owner)",
+            "portal.acme-logistics.example (customer portal)",
+            "agreed components of the internal warehouse app",
+            "employee Wi-Fi in the three warehouses (within agreed windows)",
+        ],
+        "out_of_scope": [
+            "Globex Cloud third-party databases/provider",
+            "corporate office production systems during business hours unless explicitly scheduled",
+            "anything not named in written authorization",
+        ],
+    },
+    "code_of_ethics_first_duty": "(ISC)² canon 1: protect society, the common good, public trust and infrastructure — above duty to the client.",
+    "roe_example_testing_window": "Tests that could cause service interruption only 22:00–05:00 local, Monday–Thursday; emergency stop and contact procedure.",
+}
+
+
+def solve_week1():
+    data = {}
+    p = compose(1, ["ps", "--format", "json"], timeout=60)
+    # `ps --format json` can be NDJSON or an array; record service states robustly.
+    p = compose(1, ["ps"], timeout=60)
+    data["containers"] = p.stdout.strip().splitlines()[1:] if p.returncode == 0 else []
+    p = exec_attacker(1, ["bash", "-lc", "whoami; hostname -I | awk '{print $1}'; nmap --version | head -1; hydra -h 2>&1 | head -1; python3 --version; curl --version | head -1"])
+    lines = [x.strip() for x in p.stdout.splitlines() if x.strip()]
+    data["attacker"] = lines
+    data["wireshark_url"] = "https://localhost:14500"
+    data["wireshark_password"] = "wireshark"
+    # Check HAProxy/TLS endpoint from host (Xpra can take ~10 s to start).
+    ctx = ssl._create_unverified_context()
+    status, cls, body, err = 0, "", "", ""
+    for _ in range(30):
+        try:
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+            with opener.open("https://127.0.0.1:14500/", timeout=10) as r:
+                status = r.status
+                body = r.read(500).decode("utf-8", "replace")
+                cls = r.headers.get("Content-Type", "")
+            if status == 200:
+                break
+        except urllib.error.HTTPError as e:
+            status = e.code
+        except Exception as e:
+            err = str(e)[:200]
+        time.sleep(1)
+    data["wireshark_https_status"] = status
+    data["wireshark_content_type"] = cls
+    data["wireshark_https_body_prefix"] = re.sub(r"\s+", " ", body)[:120]
+    if err and status == 0:
+        data["wireshark_error"] = err
+    # HAProxy container config check (frontend/backend present).
+    p = compose(1, ["exec", "-T", "proxy", "cat", "/usr/local/etc/haproxy/haproxy.cfg"], timeout=30)
+    data["haproxy_has_frontend"] = "frontend wireshark_web" in p.stdout
+    data["haproxy_backend_server"] = "server wireshark wireshark:14500" in p.stdout
+    return data
+
+
+def solve_week2():
+    return W2_ANSWERS
+
+
+def solve_week12():
+    """Exercise the complete GoPhish + MailHog flow through GoPhish's own HTTP
+    API (session login + password reset + API key), then extract live answers."""
+    data = {}
+    wait_port("127.0.0.1", 13333, 180)
+    wait_port("127.0.0.1", 18025, 120)
+    wait_port("127.0.0.1", 11025, 60)
+
+    # 1. Recover the random generated admin password from the container log.
+    generated = ""
+    for _ in range(30):
+        p = compose(12, ["logs", "--no-color", "gophish"], timeout=60)
+        logs = p.stdout + "\n" + p.stderr
+        m = re.search(r"Please login with the username (\S+) and the password (\S+)", logs)
+        if m:
+            data["gophish_username"] = m.group(1).strip('"\' ')
+            generated = m.group(2).strip('"\' ')
+            break
+        time.sleep(1)
+    data["gophish_generated_password"] = generated
+    data["gophish_admin_url"] = "https://localhost:13333"
+    data["mailhog_url"] = "http://localhost:18025"
+    data["mailhog_smtp_from_attacker"] = "mailhog:1025"
+    data["gophish_phish_server_internal"] = "http://172.27.0.10"
+
+    # 2. Log in via the web form, satisfy the forced first-login password reset,
+    #    then read the API key from the Settings page.
+    ctx = ssl._create_unverified_context()
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        urllib.request.HTTPCookieProcessor(jar),
+    )
+    base = "https://127.0.0.1:13333"
+    new_password = "LabPassw0rd!2026"
+    csrf = ""
+    login_ok = False
+    try:
+        with opener.open(base + "/login", timeout=10) as r:
+            body = r.read().decode("utf-8", "replace")
+        m = re.search(r'name="csrf_token" value="([^"]+)"', body)
+        csrf = html.unescape(m.group(1)) if m else ""
+        req = urllib.request.Request(
+            base + "/login",
+            data=urllib.parse.urlencode(
+                {"username": data.get("gophish_username", "admin"),
+                 "password": generated, "csrf_token": csrf}
+            ).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with opener.open(req, timeout=10) as r:
+            body = r.read().decode("utf-8", "replace")
+            final_url = r.geturl()
+        login_ok = True
+        data["gophish_login_http"] = 200
+        data["gophish_forced_password_reset"] = "reset_password" in final_url
+        data["gophish_password_changed_to"] = new_password
+        # Reset password form
+        m = re.search(r'name="csrf_token" value="([^"]+)"', body)
+        tok = html.unescape(m.group(1)) if m else ""
+        req = urllib.request.Request(
+            base + "/reset_password",
+            data=urllib.parse.urlencode(
+                {"password": new_password, "confirm_password": new_password,
+                 "csrf_token": tok}
+            ).encode(),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with opener.open(req, timeout=10) as r:
+            r.read()
+        with opener.open(base + "/settings", timeout=10) as r:
+            settings_html = r.read().decode("utf-8", "replace")
+        m = re.search(r'api_key\s*:\s*"([a-f0-9]+)"', settings_html) or re.search(
+            r'id="api_key"[^>]*value="([a-f0-9]+)"', settings_html
+        )
+        api_key = m.group(1) if m else ""
+        data["gophish_api_key_found"] = bool(api_key)
+    except Exception as e:
+        api_key = ""
+        data["gophish_login_error"] = str(e)[:200]
+
+    def api(method, path, payload=None):
+        req = urllib.request.Request(
+            base + "/api" + path, method=method,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+                b = r.read().decode("utf-8", "replace")
+                return r.status, json.loads(b) if b.strip() else None
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+
+    if api_key:
+        # 3. Create the sending profile (from address must be a bare email;
+        #    the display name is added via a custom From header), page,
+        #    template, group and campaign.
+        st, smtp = api("POST", "/smtp/", {
+            "name": "mailhog-relay",
+            "interface_type": "SMTP",
+            "from_address": "security@acme-corp-secure.com",
+            "host": "mailhog:1025",
+            "username": "",
+            "password": "",
+            "ignore_cert_errors": True,
+            "headers": [
+                {"key": "Reply-To", "value": "admin-reset@protonmail.com"},
+                {"key": "From", "value": "ACME IT Service Desk <security@acme-corp-secure.com>"},
+            ],
+        })
+        data["sending_profile_http"] = st
+
+        page_html = open(os.path.join(ROOT, "labs/week12/templates/landing-page.html")).read()
+        st_p, _ = api("POST", "/pages/", {
+            "name": "acme-sso", "html": page_html,
+            "capture_credentials": True, "capture_passwords": True, "redirect_url": "",
+        })
+        data["landing_page_http"] = st_p
+
+        tpl_html = open(os.path.join(ROOT, "labs/week12/templates/sample-phish.html")).read()
+        cleaned = re.sub(r"<!--.*?-->", "", tpl_html, flags=re.S)
+        m = re.search(r"<title>(.*?)</title>", cleaned, re.S)
+        subject = m.group(1).strip() if m else "Action Required: Password Expires in 24 Hours"
+        st_t, _ = api("POST", "/templates/", {
+            "name": "it-password-expiry", "subject": subject, "html": tpl_html,
+            "text": "", "envelope_sender": "", "attachments": [],
+        })
+        data["email_template_http"] = st_t
+        data["subject"] = subject
+
+        targets = [
+            {"email": "alex.taylor@acme.com", "first_name": "Alex", "last_name": "Taylor", "position": ""},
+            {"email": "jamie.rivera@acme.com", "first_name": "Jamie", "last_name": "Rivera", "position": ""},
+            {"email": "casey.morgan@acme.com", "first_name": "Casey", "last_name": "Morgan", "position": ""},
+        ]
+        st_g, _ = api("POST", "/groups/", {"name": "staff", "targets": targets})
+        data["group_http"] = st_g
+        data["targets"] = [t["email"] for t in targets]
+
+        launch = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        st_c, campaign = api("POST", "/campaigns/", {
+            "name": "password-expiry-sim",
+            "template": {"name": "it-password-expiry"},
+            "page": {"name": "acme-sso"},
+            "smtp": {"name": "mailhog-relay"},
+            "url": "http://172.27.0.10",
+            "launch_date": launch,
+            "send_by_date": None,
+            "groups": [{"name": "staff"}],
+        })
+        data["campaign_create_http"] = st_c
+        campaign_id = campaign.get("id") if isinstance(campaign, dict) else None
+        data["campaign_id"] = campaign_id
+
+        # 4. Wait for MailHog to receive all 3 messages.
+        delivered = []
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:18025/api/v2/messages", timeout=10) as r:
+                    mh = json.loads(r.read().decode())
+                delivered = mh.get("items", [])
+                if len(delivered) >= 3:
+                    break
+            except Exception:
+                pass
+            time.sleep(1)
+        data["mailhog_messages_delivered"] = len(delivered)
+        if delivered:
+            first = delivered[0]
+            hdrs = first.get("Content", {}).get("Headers", {})
+            data["delivered_from"] = hdrs.get("From", [""])[0] if isinstance(hdrs.get("From"), list) else hdrs.get("From")
+            data["delivered_reply_to"] = hdrs.get("Reply-To", [""])[0] if isinstance(hdrs.get("Reply-To"), list) else hdrs.get("Reply-To")
+            data["delivered_subject"] = hdrs.get("Subject", [""])[0] if isinstance(hdrs.get("Subject"), list) else hdrs.get("Subject")
+
+        # 5. Simulate one victim: click link (GET), open tracker, submit form.
+        if campaign_id is not None:
+            st, camp = api("GET", f"/campaigns/{campaign_id}")
+            if isinstance(camp, dict) and camp.get("results"):
+                rid = camp["results"][0]["id"]
+                victim_email = camp["results"][0]["email"]
+                cmd = (
+                    f"curl -sS 'http://172.27.0.10/?rid={rid}' -o /dev/null; "
+                    f"curl -sS 'http://172.27.0.10/track?rid={rid}' -o /dev/null; "
+                    f"curl -sS -X POST --data 'username={urllib.parse.quote(victim_email)}"
+                    f"&password=LabTest123%21&rid={rid}' 'http://172.27.0.10/?rid={rid}' -o /dev/null"
+                )
+                exec_attacker(12, ["bash", "-lc", cmd], timeout=60)
+                time.sleep(2)
+                st, camp = api("GET", f"/campaigns/{campaign_id}")
+                timeline = [t.get("message", "") for t in (camp.get("timeline") or [])] if isinstance(camp, dict) else []
+                data["campaign_metrics"] = {
+                    "emails_sent": timeline.count("Email Sent"),
+                    "emails_opened": timeline.count("Email Opened"),
+                    "links_clicked": timeline.count("Clicked Link"),
+                    "submitted_data": timeline.count("Submitted Data"),
+                    "errors": sum(1 for x in timeline if "Error" in x),
+                }
+                data["simulated_victim_rid"] = rid
+                data["simulated_victim_email"] = victim_email
+                data["simulated_form_submitted"] = "Submitted Data" in timeline
+                data["campaign_results_statuses"] = [
+                    r.get("status") for r in camp.get("results", [])
+                ] if isinstance(camp, dict) else []
+                data["campaign_status"] = camp.get("status") if isinstance(camp, dict) else ""
+
+    if not data.get("gophish_login_http"):
+        # Still report UI reachability if automation failed
+        try:
+            with opener.open(base + "/", timeout=10) as r:
+                data["gophish_admin_http"] = r.status
+        except Exception as e:
+            data["gophish_admin_error"] = str(e)[:120]
+    else:
+        try:
+            with opener.open(base + "/", timeout=10) as r:
+                data["gophish_admin_http"] = r.status
+        except Exception as e:
+            data["gophish_admin_error"] = str(e)[:120]
+
+    data["suggested_from"] = "ACME IT Service Desk <security@acme-corp-secure.com>"
+    data["suggested_reply_to"] = "admin-reset@protonmail.com"
+    data["indicator_answers"] = {
+        "spoofed_display_name": "ACME IT Service Desk (custom From header)",
+        "lookalike_from_domain": "acme-corp-secure.com (not acme.com)",
+        "mismatched_reply_to": "admin-reset@protonmail.com",
+        "urgency_phrase": "due to expire within 24 hours / account suspended",
+        "link_text_vs_href": "visible 'secure.acme.com/verify' vs {{.URL}} (internal 172.27.0.10)",
+        "tracking_pixel": "{{.Tracker}} — 1x1 image beacon (/track?rid=...)",
+        "credential_harvest_page": "landing-page.html fake ACME sign-in form",
+        "branding_error": "typo 'Verifcation' and inconsistent 2025 copyright",
+    }
+    data["indicator_count"] = 8
+    return data
+
+
+IN_CONTAINER_WEEKS = {3, 4, 5, 6, 7, 8, 9, 10, 11}
+
+
+def solve_in_container(n, timeout=900):
+    script = os.path.join(week_dir(n), "solution", "solve.py")
+    if not os.path.isfile(script):
+        raise RuntimeError(f"missing solver for week {n}: {script}")
+    p = exec_attacker(n, ["python3", "/solution/solve.py"], timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError(
+            f"Week {n} solver failed (rc={p.returncode}):\nSTDOUT:{p.stdout[-1200:]}\nSTDERR:{p.stderr[-2000:]}"
+        )
+    # The scripts print one JSON document; ignore non-JSON stderr noise.
+    try:
+        return json.loads(p.stdout)
+    except Exception:
+        # tolerate leading/trailing noise from tools
+        start = p.stdout.find("{")
+        end = p.stdout.rfind("}")
+        if start >= 0 and end > start:
+            return json.loads(p.stdout[start:end + 1])
+        raise RuntimeError(f"Week {n} solver did not return JSON:\n{p.stdout[-1500:]}\n{p.stderr[-1500:]}")
+
+
+def summarize(week, data):
+    out(f"\n--- Week {week} answers ---")
+    for k, v in data.items():
+        if isinstance(v, (dict, list)):
+            s = json.dumps(v, ensure_ascii=False)
+            if len(s) > 260:
+                s = s[:257] + "..."
+        else:
+            s = str(v)
+        out(f"  {k}: {s}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Run labs and extract answers.")
+    ap.add_argument("weeks", nargs="*", default=["all"], help="week numbers (e.g. 4 05) or 'all'")
+    ap.add_argument("--json", help="write combined answers JSON to this path")
+    ap.add_argument("--keep-up", action="store_true", help="leave the last lab running")
+    ap.add_argument("--no-build", action="store_true", help="do not pass --build to compose up")
+    ap.add_argument("--no-save", action="store_true", help="do not write answers/weekN.json")
+    ap.add_argument("--timeout", type=int, default=900, help="per-week solver timeout (seconds)")
+    args = ap.parse_args()
+
+    global COMPOSE
+    COMPOSE = resolve_compose()
+    out(f"Engine: {ENGINE}; Compose: {' '.join(COMPOSE)}")
+
+    weeks = []
+    for token in args.weeks:
+        if token == "all":
+            weeks = list(range(1, 13))
+            break
+        if not re.fullmatch(r"\d+", token):
+            sys.exit(f"invalid week: {token}")
+        n = int(token)
+        if not 1 <= n <= 12:
+            sys.exit(f"week out of range: {token}")
+        weeks.append(n)
+
+    combined = {}
+    failures = []
+    if not args.no_save:
+        os.makedirs(ANSWERS_DIR, exist_ok=True)
+
+    for n in weeks:
+        out(f"\n================ WEEK {n} ================")
+        try:
+            down_other_labs(except_week=n)
+            if n == 2:
+                data = solve_week2()
+            else:
+                up_week(n, build=not args.no_build)
+                if n == 1:
+                    data = solve_week1()
+                elif n == 12:
+                    data = solve_week12()
+                else:
+                    data = solve_in_container(n, timeout=args.timeout)
+            combined[f"week{n}"] = data
+            summarize(n, data)
+            if not args.no_save:
+                path = os.path.join(ANSWERS_DIR, f"week{n}.json")
+                with open(path, "w") as f:
+                    json.dump(data, f, indent=2)
+                out(f"  saved: {os.path.relpath(path, ROOT)}")
+        except Exception as e:
+            failures.append((n, str(e)))
+            out(f"!! Week {n} FAILED: {e}")
+        finally:
+            if not args.keep_up and n != 2 and has_compose(n):
+                compose(n, ["down", "--remove-orphans", "-v"], timeout=180)
+
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(combined, f, indent=2)
+        out(f"\nCombined answers: {args.json}")
+
+    if failures:
+        out("\nFailures:")
+        for n, msg in failures:
+            out(f"  week {n}: {msg}")
+        sys.exit(1)
+    out("\nAll requested weeks solved successfully.")
+
+
+if __name__ == "__main__":
+    main()
