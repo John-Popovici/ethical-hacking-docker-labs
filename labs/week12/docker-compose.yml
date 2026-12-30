@@ -9,13 +9,8 @@
 #   on the SAME isolated bridge network. No email ever leaves the Docker host,
 #   no real mailbox is ever contacted, and no real credentials are collected.
 #
-#   *** This network MUST NEVER be connected to the internet or to a real ***
-#   *** mail server. Using these tools against real people, real inboxes,  ***
-#   *** or real organisations without explicit written authorization is    ***
-#   *** ILLEGAL.                                                          ***
-#
-# Network:  phish_net 172.27.0.0/24  (contract sec 6 - do not change)
-# Host ports (contract sec 6):
+# Network:  phish_net 172.27.0.0/24
+# Host ports (bound to localhost only):
 #   gophish admin 13333:3333   (admin UI, TLS self-signed)
 #   mailhog  web  18025:8025   (simulated victim inbox)
 #   mailhog  smtp 11025:1025   (SMTP GoPhish sends to - no real delivery)
@@ -35,7 +30,7 @@ services:
     container_name: week12-gophish
     hostname: gophish
     ports:
-      - "${LAB_BIND:-127.0.0.1}:13333:3333"          # admin UI (host:container) - contract sec 6
+      - "${LAB_BIND:-127.0.0.1}:13333:3333"          # admin UI (host:container)
     networks:
       phish_net:
         ipv4_address: 172.27.0.10
@@ -49,31 +44,24 @@ services:
     container_name: week12-mailhog
     hostname: mailhog
     ports:
-      - "${LAB_BIND:-127.0.0.1}:18025:8025"          # web UI (host:container) - contract sec 6
-      - "${LAB_BIND:-127.0.0.1}:11025:1025"          # SMTP   (host:container) - contract sec 6
+      - "${LAB_BIND:-127.0.0.1}:18025:8025"          # web UI (host:container)
+      - "${LAB_BIND:-127.0.0.1}:11025:1025"          # SMTP   (host:container)
     networks:
       phish_net:
         ipv4_address: 172.27.0.11
     restart: unless-stopped
 
   # ---- Attacker: Kali base for crafting payloads + analysing delivered mail -
+  # No extra packages are installed at boot; jq/curl/python3 ship in the base.
   attacker:
     image: ghcr.io/michael-borck/ethical-base:latest
     container_name: week12-attacker
     hostname: attacker
     stdin_open: true
     tty: true
+    command: ["sleep", "infinity"]
     cap_add:
       - NET_ADMIN
-    security_opt:
-      - seccomp:unconfined
-    command: >
-      /bin/bash -c "
-      apt-get update -qq && apt-get install -y -qq jq >/dev/null 2>&1 || true &&
-      echo 'Week 12 attacker ready. Run: docker exec -it week12-attacker bash' &&
-      echo 'MailHog inbox API -> http://mailhog:8025/api/v2/' &&
-      echo 'GoPhish phish server (internal) -> http://172.27.0.10' &&
-      tail -f /dev/null"
     networks:
       phish_net:
         ipv4_address: 172.27.0.2

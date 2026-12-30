@@ -2,6 +2,7 @@ services:
   # ------------------------------------------------------------------
   # Attacker (Kali) — on the EXTERNAL segment only. It can reach the
   # bastion but has NO direct route to the internal 172.24.0.0/24 hosts.
+  # All tools (sshpass, proxychains, mysql client) ship in ethical-base.
   # ------------------------------------------------------------------
   attacker:
     image: ghcr.io/michael-borck/ethical-base:latest
@@ -9,20 +10,11 @@ services:
     hostname: attacker
     stdin_open: true
     tty: true
+    command: ["sleep", "infinity"]
     cap_add:
       - NET_ADMIN
-    security_opt:
-      - seccomp:unconfined
-    environment:
-      - DEBIAN_FRONTEND=noninteractive
-    command: >
-      /bin/bash -c "
-      apt-get update &&
-      apt-get install -y --no-install-recommends sshpass proxychains default-mysql-client &&
-      sed -i '/^socks/d' /etc/proxychains.conf &&
-      printf '\nsocks5 127.0.0.1 1080\n' >> /etc/proxychains.conf &&
-      echo 'Week 9 attacker ready. Run: docker exec -it week9-attacker bash' &&
-      tail -f /dev/null"
+    volumes:
+      - ./solution:/solution:ro
     networks:
       external_net:
         ipv4_address: 172.23.0.2
@@ -32,29 +24,19 @@ services:
   # can relay traffic from the attacker into the internal network.
   # ------------------------------------------------------------------
   pivot-host:
-    image: ubuntu:22.04
+    build:
+      context: .
+      dockerfile: Dockerfile.pivot-host
+    image: ethical-hacking-labs/week9-pivot-host:latest
     container_name: week9-pivot
     hostname: bastion
-    environment:
-      - DEBIAN_FRONTEND=noninteractive
     ports:
       - "${LAB_BIND:-127.0.0.1}:23022:22"
-    command: >
-      /bin/bash -c "
-      apt-get update &&
-      apt-get install -y --no-install-recommends openssh-server &&
-      mkdir -p /var/run/sshd &&
-      ssh-keygen -A &&
-      useradd -m -s /bin/bash jump &&
-      echo 'jump:jump3r!' | chpasswd &&
-      sed -i 's/#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config &&
-      echo 'AllowTcpForwarding yes' >> /etc/ssh/sshd_config &&
-      echo 'PermitTunnel yes' >> /etc/ssh/sshd_config &&
-      echo 'GatewayPorts no' >> /etc/ssh/sshd_config &&
-      echo 'PermitRootLogin no' >> /etc/ssh/sshd_config &&
-      /usr/sbin/sshd &&
-      echo 'Pivot host (bastion) ready on 172.23.0.3 + 172.24.0.3' &&
-      tail -f /dev/null"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/22'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
     networks:
       external_net:
         ipv4_address: 172.23.0.3
@@ -88,6 +70,11 @@ services:
       - MYSQL_DATABASE=corpdb
     volumes:
       - ./db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -pint3rnal --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
     networks:
       corp_internal:
         ipv4_address: 172.24.0.5
@@ -100,9 +87,13 @@ services:
     image: alpine:3.22
     container_name: week9-flag
     hostname: internal-flag
-    command: >
-      /bin/sh -c "
-      while true; do printf 'HTTP/1.0 200 OK\r\n\r\nFLAG{lateral_movement_success}\n' | nc -l -p 8080; done"
+    command:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          (echo 'HTTP/1.0 200 OK'; echo; echo 'FLAG{lateral_movement_success}') | nc -l -p 8080
+        done
     networks:
       corp_internal:
         ipv4_address: 172.24.0.6

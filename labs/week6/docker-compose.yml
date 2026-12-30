@@ -1,60 +1,49 @@
 services:
-  # Main hacking tools container
-  hacking-tools:
+  # Main hacking tools container (shared ethical-base image).
+  attacker:
     image: ghcr.io/michael-borck/ethical-base:latest
-    container_name: password-cracking-lab
+    container_name: week6-attacker
     hostname: hacklab
     stdin_open: true
     tty: true
+    command: ["sleep", "infinity"]
     networks:
       - labnet
     volumes:
       - ./wordlists:/wordlists
       - ./hashes:/hashes
       - ./scripts:/scripts
-    command: /bin/bash -c "
-      pip3 install --break-system-packages zxcvbn &&
-      echo 'Lab environment ready!' &&
-      /bin/bash"
+      - ./solution:/solution:ro
     cap_add:
       - NET_ADMIN
-      - SYS_PTRACE
 
   # Target SSH server for Hydra practice
   ssh-target:
-    image: ubuntu:22.04
-    container_name: ssh-target
+    build:
+      context: .
+      dockerfile: Dockerfile.ssh-target
+    image: ethical-hacking-labs/week6-ssh-target:latest
+    container_name: week6-ssh-target
     hostname: target-server
     networks:
       - labnet
-    command: /bin/bash -c "
-      apt-get install -y openssh-server &&
-      mkdir -p /var/run/sshd &&
-      ssh-keygen -A &&
-      echo 'root:password123' | chpasswd &&
-      useradd -m admin && echo 'admin:letmein' | chpasswd &&
-      useradd -m user1 && echo 'user1:qwerty' | chpasswd &&
-      sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config &&
-      sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config &&
-      echo 'SSH Target Server Ready' &&
-      /usr/sbin/sshd -D"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/22'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
 
-  # Web target for web-based password attacks
+  # Web target for web-based password attacks (static practice login page)
   web-target:
-    image: alpine:3.22
-    container_name: web-target
+    image: httpd:2.4
+    container_name: week6-web-target
     hostname: web-server
     networks:
       - labnet
     ports:
       - "${LAB_BIND:-127.0.0.1}:8080:80"
-    command: /bin/sh -c "
-      apk update &&
-      apk add --no-cache python3 &&
-      mkdir -p /www &&
-      echo '<html><body><h1>Login Page</h1><form method=\"post\"><input name=\"user\"><input type=\"password\" name=\"pass\"><button>Login</button></form></body></html>' > /www/index.html &&
-      cd /www &&
-      python3 -m http.server 80"
+    volumes:
+      - ./web-content:/usr/local/apache2/htdocs:ro
 
 networks:
   labnet:

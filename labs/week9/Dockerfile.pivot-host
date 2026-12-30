@@ -1,0 +1,12 @@
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssh-server && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /var/run/sshd && \
+    ssh-keygen -A && \
+    useradd -m -s /bin/bash jump && \
+    echo 'jump:jump3r!' | chpasswd && \
+    printf '\nPasswordAuthentication yes\nAllowTcpForwarding yes\nPermitTunnel yes\nGatewayPorts no\nPermitRootLogin no\n' >> /etc/ssh/sshd_config
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

@@ -1,0 +1,8 @@
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gcc gcc-multilib gdb procps && \
+    rm -rf /var/lib/apt/lists/*
+COPY vuln-server.c /vuln-server.c
+RUN gcc -m32 -fno-stack-protector -z execstack -no-pie -o /vuln /vuln-server.c
+WORKDIR /

@@ -1,110 +1,90 @@
 services:
-  # Attacker Machine (Kali Linux)
+  # Attacker Machine (Kali Linux) — sees all targets at 172.20.0.0/24
   attacker:
     image: ghcr.io/michael-borck/ethical-base:latest
-    container_name: de-ice-attacker
+    container_name: week8-attacker
     hostname: kali-attacker
-    tty: true
     stdin_open: true
-    networks:
-      - lab_network
+    tty: true
+    command: ["sleep", "infinity"]
+    cap_add:
+      - NET_ADMIN
     volumes:
-      - ./attacker-tools:/root/tools
-      - ./lab-files:/root/lab
-    environment:
-      - DEBIAN_FRONTEND=noninteractive
-    command: >
-      /bin/bash -c "
-      gunzip /usr/share/wordlists/rockyou.txt.gz 2>/dev/null || true &&
-      echo 'Kali attacker ready! Use: docker exec -it de-ice-attacker bash' &&
-      tail -f /dev/null"
-    restart: unless-stopped
+      - ./attacker-tools:/home/hacker/tools:ro
+      - ./lab-files:/home/hacker/lab
+      - ./solution:/solution:ro
+    networks:
+      lab_network:
+        ipv4_address: 172.20.0.7
 
   # Target Services
   web:
     image: httpd:2.4
-    container_name: de-ice-web
+    container_name: week8-web
     hostname: target-web
-    # Port 80 is an internal target — reach it from the attacker container over lab_network
-    # (not published to the host, to avoid colliding with a local web server).
     volumes:
       - ./web-content:/usr/local/apache2/htdocs:ro
     networks:
-      - lab_network
-    restart: unless-stopped
+      lab_network:
+        ipv4_address: 172.20.0.5
 
   ssh-target:
-    image: ubuntu:20.04
-    container_name: de-ice-ssh
+    build:
+      context: .
+      dockerfile: Dockerfile.ssh-target
+    image: ethical-hacking-labs/week8-ssh-target:latest
+    container_name: week8-ssh-target
     hostname: target-ssh
-    command: >
-      /bin/bash -c "
-      apt update && 
-      apt install -y openssh-server sudo &&
-      useradd -m -s /bin/bash aadams &&
-      echo 'aadams:smadaa' | chpasswd &&
-      useradd -m -s /bin/bash bbanter &&
-      echo 'bbanter:password' | chpasswd &&
-      echo 'PermitRootLogin no' >> /etc/ssh/sshd_config &&
-      echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config &&
-      echo 'Port 22' >> /etc/ssh/sshd_config &&
-      service ssh start &&
-      tail -f /dev/null"
     ports:
       - "${LAB_BIND:-127.0.0.1}:2222:22"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/22'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
     networks:
-      - lab_network
-    restart: unless-stopped
+      lab_network:
+        ipv4_address: 172.20.0.3
 
   ftp:
-    image: ubuntu:20.04
-    container_name: de-ice-ftp
+    build:
+      context: .
+      dockerfile: Dockerfile.ftp-target
+    image: ethical-hacking-labs/week8-ftp-target:latest
+    container_name: week8-ftp
     hostname: target-ftp
-    command: >
-      /bin/bash -c "
-      apt update &&
-      apt install -y vsftpd &&
-      mkdir -p /var/ftp/pub &&
-      cp -r /data/* /var/ftp/pub/ 2>/dev/null || true &&
-      echo 'anonymous_enable=YES' > /etc/vsftpd.conf &&
-      echo 'local_enable=NO' >> /etc/vsftpd.conf &&
-      echo 'write_enable=NO' >> /etc/vsftpd.conf &&
-      echo 'anon_upload_enable=NO' >> /etc/vsftpd.conf &&
-      echo 'anon_mkdir_write_enable=NO' >> /etc/vsftpd.conf &&
-      echo 'dirmessage_enable=YES' >> /etc/vsftpd.conf &&
-      echo 'xferlog_enable=YES' >> /etc/vsftpd.conf &&
-      echo 'connect_from_port_20=YES' >> /etc/vsftpd.conf &&
-      echo 'listen=YES' >> /etc/vsftpd.conf &&
-      echo 'listen_ipv6=NO' >> /etc/vsftpd.conf &&
-      echo 'anon_root=/var/ftp' >> /etc/vsftpd.conf &&
-      service vsftpd start &&
-      tail -f /dev/null"
     volumes:
-      - ./ftp-data:/data
-    # FTP (21) is an internal target — reach it from the attacker container, not the host.
+      - ./ftp-data:/var/ftp:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/21'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
     networks:
-      - lab_network
-    restart: unless-stopped
+      lab_network:
+        ipv4_address: 172.20.0.4
 
   smtp:
     image: mailhog/mailhog:v1.0.1
-    container_name: de-ice-smtp
+    container_name: week8-smtp
     hostname: target-smtp
     ports:
       - "${LAB_BIND:-127.0.0.1}:1025:1025"  # SMTP
       - "${LAB_BIND:-127.0.0.1}:8025:8025"  # Web UI
     networks:
-      - lab_network
-    restart: unless-stopped
+      lab_network:
+        ipv4_address: 172.20.0.2
 
   mail:
-    image: dovecot/dovecot@sha256:68224562b701dccf31a7a5912017588673da0b1cedcdb8126443a38bad18bde9
-    container_name: de-ice-mail
+    build:
+      context: .
+      dockerfile: Dockerfile.mail
+    image: ethical-hacking-labs/week8-mail-target:latest
+    container_name: week8-mail
     hostname: target-mail
-    # POP3 (110) / IMAP (143) are internal targets — reach them from the attacker container.
     networks:
-      - lab_network
-    restart: unless-stopped
+      lab_network:
+        ipv4_address: 172.20.0.6
 
 networks:
   lab_network:

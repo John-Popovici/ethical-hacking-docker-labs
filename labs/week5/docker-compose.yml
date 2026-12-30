@@ -21,38 +21,18 @@
 
 services:
   # ---- Attacker: Kali enumeration workstation -------------------------------
-  # Runs as root so the startup command can apt-get install enumeration
-  # tooling (ldap-utils, smbclient, snmp, default-mysql-client, enum4linux).
-  # nmap/hydra/john/etc. already ship in ethical-base.
+  # All enumeration tools ship in ethical-base; nothing is installed at boot.
   attacker:
     image: ghcr.io/michael-borck/ethical-base:latest
     container_name: week5-attacker
     hostname: attacker
-    user: root
     stdin_open: true
     tty: true
+    command: ["sleep", "infinity"]
     cap_add:
       - NET_ADMIN
-    security_opt:
-      - seccomp:unconfined
-    environment:
-      - DEBIAN_FRONTEND=noninteractive
-    command: >
-      /bin/bash -c "
-      export DEBIAN_FRONTEND=noninteractive &&
-      apt-get update || true &&
-      apt-get install -y ldap-utils default-mysql-client || true &&
-      apt-get install -y smbclient || true &&
-      apt-get install -y snmp snmp-mibs-downloader || true &&
-      (apt-get install -y enum4linux || apt-get install -y enum4linux-ng || true) &&
-      echo '' &&
-      echo 'Week 5 attacker ready. Run: docker exec -it week5-attacker bash' &&
-      echo 'Targets on enum_net 172.22.0.0/24:' &&
-      echo '  ldap   172.22.0.10:389   phpLDAPadmin -> http://localhost:14081' &&
-      echo '  mysql  172.22.0.12:3306 (root / enumR0ot)' &&
-      echo '  smb    172.22.0.13:445  (shares: public, staff)' &&
-      echo '  snmp   172.22.0.14:161  (community: public)' &&
-      tail -f /dev/null"
+    volumes:
+      - ./solution:/solution:ro
     networks:
       enum_net:
         ipv4_address: 172.22.0.2
@@ -96,7 +76,7 @@ services:
         ipv4_address: 172.22.0.11
 
   # ---- MySQL 8 target: 'employees' db with a sensitive 'salaries' table ----
-  # Connect from the attacker:  mysql -h 172.22.0.12 -u root -p   (enumR0ot)
+  # Connect from the attacker:  mysql --skip-ssl -h 172.22.0.12 -u root -p   (enumR0ot)
   mysql:
     image: mysql:8.0.43
     container_name: week5-mysql

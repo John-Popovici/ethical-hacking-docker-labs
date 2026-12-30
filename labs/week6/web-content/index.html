@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Password Cracking Lab — Web Login</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; background: #f3f5f8; color: #222; }
+    .card { max-width: 360px; margin: 8% auto; background: #fff; border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,.08); padding: 28px; }
+    h1 { font-size: 20px; margin-top: 0; }
+    label { display: block; font-size: 13px; margin: 14px 0 4px; }
+    input { width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #cbd2dc;
+            border-radius: 4px; }
+    button { margin-top: 18px; width: 100%; padding: 10px; border: 0; border-radius: 4px;
+             background: #2457a6; color: #fff; font-weight: 600; cursor: pointer; }
+    .hint { margin-top: 14px; font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Practice Web Login</h1>
+    <form method="post" action="#">
+      <label for="user">Username</label>
+      <input id="user" name="user" autocomplete="off">
+      <label for="pass">Password</label>
+      <input id="pass" name="pass" type="password" autocomplete="off">
+      <button type="submit">Log in</button>
+    </form>
+    <p class="hint">A static practice form for Week 6. The real password-attack
+      targets are the lab hashes and the SSH server.</p>
+  </div>
+</body>
+</html>

@@ -23,14 +23,11 @@ services:
     hostname: attacker
     stdin_open: true
     tty: true
+    command: ["sleep", "infinity"]
     cap_add:
       - NET_ADMIN
-    security_opt:
-      - seccomp:unconfined
-    command: >
-      /bin/bash -c "
-      echo 'Week 11 attacker ready. Run: docker exec -it week11-attacker bash' &&
-      tail -f /dev/null"
+    volumes:
+      - ./solution:/solution:ro
     networks:
       phys_net:
         ipv4_address: 172.26.0.2

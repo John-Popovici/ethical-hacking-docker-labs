@@ -6,14 +6,11 @@ services:
     hostname: attacker
     stdin_open: true
     tty: true
+    command: ["sleep", "infinity"]
     cap_add:
       - NET_ADMIN
-    security_opt:
-      - seccomp:unconfined
-    command: >
-      /bin/bash -c "
-      echo 'Week 4 attacker ready. Run: docker exec -it week4-attacker bash' &&
-      tail -f /dev/null"
+    volumes:
+      - ./solution:/solution:ro
     networks:
       scan_net:
         ipv4_address: 172.21.0.5
@@ -31,27 +28,21 @@ services:
       scan_net:
         ipv4_address: 172.21.0.10
 
-  # SSH target — weak guest account for fingerprinting (mirror week6/week8 idiom)
+  # SSH target — weak guest account for fingerprinting
   ssh-target:
-    image: ubuntu:22.04
+    build:
+      context: .
+      dockerfile: Dockerfile.ssh-target
+    image: ethical-hacking-labs/week4-ssh-target:latest
     container_name: week4-ssh-target
     hostname: ssh-target
-    environment:
-      - DEBIAN_FRONTEND=noninteractive
-    command: >
-      /bin/bash -c "
-      apt-get update &&
-      apt-get install -y openssh-server &&
-      mkdir -p /var/run/sshd &&
-      ssh-keygen -A &&
-      useradd -m -s /bin/bash guest &&
-      echo 'guest:guest123' | chpasswd &&
-      sed -i 's/#PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config &&
-      service ssh start &&
-      echo 'SSH target ready (weak guest account)' &&
-      tail -f /dev/null"
     ports:
       - "${LAB_BIND:-127.0.0.1}:14022:22"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/22'"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
     networks:
       scan_net:
         ipv4_address: 172.21.0.11

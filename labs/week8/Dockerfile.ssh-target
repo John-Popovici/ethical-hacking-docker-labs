@@ -1,0 +1,14 @@
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssh-server sudo && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /var/run/sshd && \
+    ssh-keygen -A && \
+    useradd -m -s /bin/bash aadams && \
+    echo 'aadams:smadaa' | chpasswd && \
+    useradd -m -s /bin/bash bbanter && \
+    echo 'bbanter:password' | chpasswd && \
+    printf '\nPermitRootLogin no\nPasswordAuthentication yes\nPort 22\n' >> /etc/ssh/sshd_config
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

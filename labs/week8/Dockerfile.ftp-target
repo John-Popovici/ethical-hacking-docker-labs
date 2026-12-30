@@ -1,0 +1,5 @@
+FROM python:3.12-slim
+RUN pip install --no-cache-dir pyftpdlib==2.0.1
+COPY ftp_server.py /ftp_server.py
+EXPOSE 21 40000-40010
+CMD ["python3", "/ftp_server.py"]

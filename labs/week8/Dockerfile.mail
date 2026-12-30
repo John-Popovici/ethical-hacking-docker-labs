@@ -1,0 +1,14 @@
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends dovecot-imapd dovecot-pop3d && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd -m -s /usr/sbin/nologin aadams && \
+    echo 'aadams:smadaa' | chpasswd && \
+    mkdir -p /var/mail/aadams /home/aadams/mail && \
+    chown -R aadams:aadams /var/mail/aadams /home/aadams/mail
+COPY dovecot-lab.conf /etc/dovecot/dovecot.conf
+COPY dovecot-users /etc/dovecot/users
+RUN chmod 644 /etc/dovecot/users
+EXPOSE 110 143
+CMD ["dovecot", "-F"]

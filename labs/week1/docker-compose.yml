@@ -1,0 +1,56 @@
+services:
+  # HAProxy fronts the browser-based Wireshark/Xpra desktop. The Wireshark
+  # container itself is not published to the host.
+  proxy:
+    image: haproxy:1
+    container_name: week1-proxy
+    hostname: proxy
+    restart: unless-stopped
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:14500:14500"
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - wireshark
+    networks:
+      custom_network:
+        ipv4_address: 192.168.1.2
+
+  # Browser-accessible Wireshark (Xpra, HTTPS on container port 14500).
+  wireshark:
+    image: "ffeldhaus/wireshark:0.5"
+    container_name: week1-wireshark
+    hostname: wireshark
+    restart: unless-stopped
+    environment:
+      - XPRA_PASSWORD=${LAB_WIRESHARK_PASSWORD:-wireshark}
+    # Capture needs raw-socket access; no privileged mode.
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ./data:/home/wireshark
+    networks:
+      custom_network:
+        ipv4_address: 192.168.1.3
+
+  attacker:
+    image: ghcr.io/michael-borck/ethical-base:latest
+    container_name: week1-attacker
+    hostname: attacker
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]
+    cap_add:
+      - NET_ADMIN
+    networks:
+      custom_network:
+        ipv4_address: 192.168.1.4
+
+networks:
+  custom_network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.1.0/24
