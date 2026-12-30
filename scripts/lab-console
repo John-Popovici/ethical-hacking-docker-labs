@@ -90,12 +90,12 @@ bootstrap_compose() {
 # week -> "Title|entry|web-url"   entry: a service (shell) | @browser | @docs
 week_meta() {
   case "$1" in
-    1)  echo "Setup & Security Toolkit|attacker|http://localhost:14500" ;;
+    1)  echo "Setup & Security Toolkit|attacker|https://localhost:14500" ;;
     2)  echo "Ethics & Law (reading + discussion)|@docs|" ;;
-    3)  echo "Traffic Analysis (Wireshark)|@browser|http://localhost:3000" ;;
+    3)  echo "Traffic Analysis (Wireshark)|attacker|http://localhost:3000" ;;
     4)  echo "Scanning Targets (nmap)|attacker|" ;;
     5)  echo "System & Network Enumeration|attacker|" ;;
-    6)  echo "Password Cracking|hacking-tools|" ;;
+    6)  echo "Password Cracking|attacker|" ;;
     7)  echo "Web App Vulnerabilities (DVWA / Juice Shop)|attacker|http://localhost:3012" ;;
     8)  echo "Privilege Escalation (De-ICE)|attacker|" ;;
     9)  echo "Lateral Movement & Pivoting|attacker|" ;;
@@ -148,17 +148,10 @@ need_engine() {
   fi
 }
 
-# Week 10 needs privileges and an amd64 kernel ABI. Warn early rather than
-# failing halfway through the inline build.
+# Week 10 target is a linux/amd64 binary (32-bit x86). On arm64 hosts it runs
+# under emulation; warn early so an exec-format failure is not a surprise.
 check_week_requirements() {
   [ "$WEEK" = "10" ] || return 0
-  if [ "$ENGINE" = podman ]; then
-    if [ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" = "true" ]; then
-      printf "${C_WARN}Week 10 needs rootful Podman (privileged + ASLR sysctl).${NC}\n"
-      printf "  macOS/Windows: podman machine set --rootful && podman machine stop && podman machine start\n"
-      printf "  Linux: run make/start.sh as root, or sudo podman ...\n"
-    fi
-  fi
   case "$(uname -m)" in
     arm64|aarch64)
       printf "${C_D}Week 10 target is linux/amd64; it runs under emulation on this host.${NC}\n"
@@ -181,6 +174,30 @@ EOF
   done
   local pick; read -r -p "$(printf 'Which week? ')" pick >&2
   echo "$pick"
+}
+
+# Accept 3, 03, ... and reject anything outside 1..12.
+normalize_week() {
+  local raw="${1:-}"
+  case "$raw" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  local n=$((10#$raw))
+  [ "$n" -ge 1 ] && [ "$n" -le 12 ] || return 1
+  echo "$n"
+}
+
+# Only one lab runs at a time: stop every other week before starting this one.
+stop_other_labs() {
+  local w dir
+  for w in $WEEKS; do
+    [ "$w" = "$WEEK" ] && continue
+    dir="$ROOT/labs/week$w"
+    if [ -f "$dir/docker-compose.yml" ] || [ -f "$dir/docker-compose.yaml" ]; then
+      printf "${C_D}Stopping any running Week %s lab...${NC}\n" "$w"
+      ( cd "$dir" && "${COMPOSE[@]}" down >/dev/null 2>&1 ) || true
+    fi
+  done
 }
 
 bring_up() {
@@ -285,7 +302,11 @@ repl() {
 
 # --- main ------------------------------------------------------------------
 ANALYST="${1:-}"
-WEEK="$(choose_week)"
+RAW_WEEK="$(choose_week)"
+if ! WEEK="$(normalize_week "$RAW_WEEK")"; then
+  printf "${C_ERR}No such week: %s (choose 1-12)${NC}\n" "$RAW_WEEK"
+  exit 1
+fi
 META="$(week_meta "$WEEK")"
 [ -n "$META" ] || { printf "${C_ERR}No such week: %s${NC}\n" "$WEEK"; exit 1; }
 IFS='|' read -r TITLE ENTRY WEBURL <<EOF
@@ -294,5 +315,6 @@ EOF
 banner
 need_engine
 if [ -z "$ANALYST" ] && [ -t 0 ]; then read -r -p "Enter your name (for the session): " ANALYST; fi
+stop_other_labs
 bring_up
 repl

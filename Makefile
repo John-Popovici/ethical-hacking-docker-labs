@@ -1,7 +1,7 @@
-.PHONY: build-base pull-base build-all run-week1 run-week2 run-week3 run-week4 run-week5 run-week6 run-week7 run-week8 run-week9 run-week10 run-week11 run-week12 stop-all clean-all down-all status
+.PHONY: build-base pull-base build-all run-week1 run-week2 run-week3 run-week4 run-week5 run-week6 run-week7 run-week8 run-week9 run-week10 run-week11 run-week12 stop-all clean-all down-all status solve-week1 solve-week2 solve-week3 solve-week4 solve-week5 solve-week6 solve-week7 solve-week8 solve-week9 solve-week10 solve-week11 solve-week12 solve-all netmaps
 
-# The attacker image every lab pulls. By default it is the prebuilt image on GHCR,
-# so `docker compose up -d` just pulls it — no local build step needed. To build
+# The attacker image every lab uses. By default it is the prebuilt image on
+# GHCR, so `./start.sh` just pulls it — no local build step needed. To build
 # it locally instead (offline, or to customise the tools), run `make build-base`.
 BASE_IMAGE ?= ghcr.io/michael-borck/ethical-base:latest
 
@@ -21,76 +21,62 @@ build-base:
 pull-base:
 	$(ENGINE) pull $(BASE_IMAGE)
 
-# Shared recipe: start a week's compose if present, otherwise print a clear message.
-# Looks for either docker-compose.yml or docker-compose.yaml so it works for every week.
-define WEEK_RECIPE
-	@week=$(1); \
-	if [ -f "labs/week$$week/docker-compose.yml" ] || [ -f "labs/week$$week/docker-compose.yaml" ]; then \
-		echo "==> Starting week $$week"; \
-		(cd labs/week$$week && $(COMPOSE) up -d); \
-	elif [ "$$week" = "2" ]; then \
-		echo "==> Week 2 is docs-only (ethics & law). Open labs/week2/README.md and complete the discussion guide."; \
-	else \
-		echo "==> Week $$week: no compose file found. See labs/week$$week/README.md if it exists."; \
-	fi
-endef
-
+# Start a week's lab (stops any other running lab first)
 run-week1:
-	$(call WEEK_RECIPE,1)
+	@./scripts/lab up 1
 run-week2:
-	$(call WEEK_RECIPE,2)
+	@./scripts/lab up 2
 run-week3:
-	$(call WEEK_RECIPE,3)
+	@./scripts/lab up 3
 run-week4:
-	$(call WEEK_RECIPE,4)
+	@./scripts/lab up 4
 run-week5:
-	$(call WEEK_RECIPE,5)
+	@./scripts/lab up 5
 run-week6:
-	$(call WEEK_RECIPE,6)
+	@./scripts/lab up 6
 run-week7:
-	$(call WEEK_RECIPE,7)
+	@./scripts/lab up 7
 run-week8:
-	$(call WEEK_RECIPE,8)
+	@./scripts/lab up 8
 run-week9:
-	$(call WEEK_RECIPE,9)
+	@./scripts/lab up 9
 run-week10:
-	$(call WEEK_RECIPE,10)
+	@./scripts/lab up 10
 run-week11:
-	$(call WEEK_RECIPE,11)
+	@./scripts/lab up 11
 run-week12:
-	$(call WEEK_RECIPE,12)
+	@./scripts/lab up 12
 
-# Build base, then build any per-week images that declare a Dockerfile
+# Build base, then build any per-lab target images declared in compose files
 build-all:
 	$(MAKE) build-base
 	@for week in $$(seq 1 12); do \
-		if [ -f "labs/week$$week/Dockerfile" ]; then \
-			echo "==> Building labs/week$$week"; \
-			(cd labs/week$$week && $(COMPOSE) build); \
+		dir="labs/week$$week"; \
+		if [ -f "$$dir/docker-compose.yml" ] || [ -f "$$dir/docker-compose.yaml" ]; then \
+			echo "==> Building $$dir"; \
+			(cd "$$dir" && $(COMPOSE) build); \
 		fi; \
 	done
 
-# Stop every week (silently skips weeks with no compose file)
+# Run the automated solver/answer extractor for a week
+solve-week1 solve-week2 solve-week3 solve-week4 solve-week5 solve-week6 \
+solve-week7 solve-week8 solve-week9 solve-week10 solve-week11 solve-week12:
+	@week="$(patsubst solve-week%,%,$@)"; ./scripts/solve-labs "$$week"
+solve-all:
+	@./scripts/solve-labs all
+
+# Stop every week (silently skips the docs-only week and weeks already down)
 stop-all:
 	@for week in $$(seq 1 12); do \
-		if [ -f "labs/week$$week/docker-compose.yml" ] || [ -f "labs/week$$week/docker-compose.yaml" ]; then \
-			echo "==> Stopping week $$week"; \
-			(cd labs/week$$week && $(COMPOSE) down 2>/dev/null || true); \
+		dir="labs/week$$week"; \
+		if [ -f "$$dir/docker-compose.yml" ] || [ -f "$$dir/docker-compose.yaml" ]; then \
+			(cd "$$dir" && $(COMPOSE) down --remove-orphans 2>/dev/null || true); \
 		fi; \
 	done
 
 # Show which weeks are available
 status:
-	@echo "Ethical Hacking Labs — availability:"; \
-	for week in $$(seq 1 12); do \
-		if [ -f "labs/week$$week/docker-compose.yml" ] || [ -f "labs/week$$week/docker-compose.yaml" ]; then \
-			echo "  week$$week: ready (make run-week$$week)"; \
-		elif [ -d "labs/week$$week" ]; then \
-			echo "  week$$week: docs only (see labs/week$$week/README.md)"; \
-		else \
-			echo "  week$$week: not built"; \
-		fi; \
-	done
+	@./scripts/lab status
 
 # Clean unused images
 clean-all:

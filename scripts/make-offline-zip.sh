@@ -20,6 +20,7 @@ SPEC="${1:-all}"
 OUTDIR="${2:-dist/offline}"
 PLATFORM=linux/amd64
 SLUG=ethical-hacking-docker-labs
+LOCAL_IMAGE_PREFIX="ethical-hacking-labs/"
 
 shopt -s nullglob
 COMPOSE_FILES=()
@@ -32,6 +33,18 @@ case "$SPEC" in
 esac
 [ "${#COMPOSE_FILES[@]}" -gt 0 ] || { echo "No compose file for week $SPEC."; exit 1; }
 
+# Compose command matching the selected engine.
+compose_cmd() {
+    if [ "$ENGINE" = "docker" ]; then
+        if docker compose version >/dev/null 2>&1; then echo "docker compose"
+        else echo "docker-compose"; fi
+    else
+        if podman compose version >/dev/null 2>&1; then echo "podman compose"
+        elif command -v podman-compose >/dev/null 2>&1; then echo "podman-compose"
+        else echo "docker-compose"; fi
+    fi
+}
+
 ENGINE="${CONTAINER_ENGINE:-}"
 if [ -z "$ENGINE" ]; then
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then ENGINE=docker
@@ -39,7 +52,23 @@ if [ -z "$ENGINE" ]; then
     else echo "Need a running docker or podman to pull and save images."; exit 1
     fi
 fi
+COMPOSE_BIN="$(compose_cmd)"
 echo "==> Engine: $ENGINE (packing $SPEC for $PLATFORM)"
+
+# Build per-lab target images declared with `build:` (they are local refs under
+# ethical-hacking-labs/ and cannot be pulled from a registry).
+for f in "${COMPOSE_FILES[@]}"; do
+    dir="$(dirname "$f")"
+    if grep -qE '^[[:space:]]+build:' "$f"; then
+        echo "==> Building local targets in $dir ..."
+        if [ "$ENGINE" = "docker" ]; then
+            ( cd "$dir" && DOCKER_DEFAULT_PLATFORM="$PLATFORM" DOCKER_BUILDKIT=1 $COMPOSE_BIN build ) \
+                || { echo "!! build failed in $dir"; exit 1; }
+        else
+            ( cd "$dir" && $COMPOSE_BIN build ) || { echo "!! build failed in $dir"; exit 1; }
+        fi
+    fi
+done
 
 IMAGES="$(
     {
@@ -77,8 +106,13 @@ echo "==> Pulling and saving images ..."
 while IFS= read -r ref; do
     [ -n "$ref" ] || continue
     file="$(printf '%s' "$ref" | tr '/:@' '___').tar"
-    "$ENGINE" pull --platform "$PLATFORM" "$ref" >/dev/null \
-        || { echo "!! pull failed: $ref"; exit 1; }
+    case "$ref" in
+        ${LOCAL_IMAGE_PREFIX}*) : ;;   # built locally above, do not pull
+        *)
+            "$ENGINE" pull --platform "$PLATFORM" "$ref" >/dev/null \
+                || { echo "!! pull failed: $ref"; exit 1; }
+            ;;
+    esac
     if [ "$ENGINE" = "docker" ]; then
         "$ENGINE" save --platform "$PLATFORM" -o "$ROOT/images/$file" "$ref" \
             || { echo "!! $ref: no usable $PLATFORM content. Refusing to pack."; exit 1; }

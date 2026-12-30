@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# Headless lab lifecycle helper (used by the Makefile and handy in scripts).
+# One lab runs at a time: `up N` stops every other week first.
+#
+#   scripts/lab up 4          start week 4
+#   scripts/lab down 4        stop week 4
+#   scripts/lab down all      stop every week
+#   scripts/lab ps 4          show containers for week 4
+#   scripts/lab status        list which weeks are ready
+# ---------------------------------------------------------------------------
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+ENGINE="${CONTAINER_ENGINE:-}"
+if [ -z "$ENGINE" ]; then
+  if command -v docker >/dev/null 2>&1; then ENGINE=docker
+  elif command -v podman >/dev/null 2>&1; then ENGINE=podman
+  fi
+fi
+
+resolve_compose() {
+  COMPOSE=()
+  case "$ENGINE" in
+    docker)
+      if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose)
+      elif command -v docker-compose >/dev/null 2>&1; then COMPOSE=(docker-compose)
+      fi ;;
+    podman)
+      if podman compose version >/dev/null 2>&1; then COMPOSE=(podman compose)
+      elif command -v podman-compose >/dev/null 2>&1; then COMPOSE=(podman-compose)
+      fi ;;
+  esac
+}
+
+need_engine() {
+  [ -n "$ENGINE" ] || { echo "Neither Docker nor Podman was found." >&2; exit 1; }
+  if [ "$ENGINE" = docker ] && ! docker info >/dev/null 2>&1; then
+    if sg docker -c 'docker info' >/dev/null 2>&1; then
+      echo "Docker socket needs the docker group in this session. Run: sg docker -c \"$0 $*\"" >&2
+    else
+      echo "Docker isn't running (or this user cannot access the daemon)." >&2
+    fi
+    exit 1
+  fi
+  if [ "$ENGINE" = podman ] && ! podman info >/dev/null 2>&1; then
+    echo "Podman isn't ready (on macOS/Windows: podman machine start)." >&2
+    exit 1
+  fi
+  resolve_compose
+  [ "${#COMPOSE[@]}" -gt 0 ] || { echo "No Compose front-end found for $ENGINE." >&2; exit 1; }
+}
+
+normalize_week() {
+  local raw="${1:-}" n
+  case "$raw" in ''|*[!0-9]*) return 1 ;; esac
+  n=$((10#$raw))
+  [ "$n" -ge 1 ] && [ "$n" -le 12 ] || return 1
+  echo "$n"
+}
+
+week_dir() { echo "$ROOT/labs/week$1"; }
+has_compose() { [ -f "$(week_dir "$1")/docker-compose.yml" ] || [ -f "$(week_dir "$1")/docker-compose.yaml" ]; }
+
+compose_in() {
+  local w="$1"; shift
+  ( cd "$(week_dir "$w")" && "${COMPOSE[@]}" "$@" )
+}
+
+stop_other_labs() {
+  local keep="$1" w
+  for w in $(seq 1 12); do
+    [ "$w" = "$keep" ] && continue
+    has_compose "$w" || continue
+    compose_in "$w" down --remove-orphans >/dev/null 2>&1 || true
+  done
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  up)
+    need_engine
+    w="$(normalize_week "${1:-}")" || { echo "usage: $0 up <week 1-12>" >&2; exit 1; }
+    if [ "$w" = 2 ]; then
+      echo "Week 2 is docs-only (ethics & law). Open labs/week2/README.md and LAB-GUIDE.md."
+      stop_other_labs "$w"
+      exit 0
+    fi
+    has_compose "$w" || { echo "Week $w has no compose file." >&2; exit 1; }
+    stop_other_labs "$w"
+    compose_in "$w" up -d
+    ;;
+  down)
+    need_engine
+    if [ "${1:-}" = all ]; then
+      for w in $(seq 1 12); do has_compose "$w" && compose_in "$w" down --remove-orphans || true; done
+    else
+      w="$(normalize_week "${1:-}")" || { echo "usage: $0 down <week 1-12|all>" >&2; exit 1; }
+      has_compose "$w" && compose_in "$w" down --remove-orphans
+    fi
+    ;;
+  ps)
+    need_engine
+    w="$(normalize_week "${1:-}")" || exit 1
+    compose_in "$w" ps
+    ;;
+  status)
+    for w in $(seq 1 12); do
+      if has_compose "$w"; then
+        echo "  week$w: ready (./start.sh → week $w, or make run-week$w)"
+      elif [ -d "$ROOT/labs/week$w" ]; then
+        echo "  week$w: docs only (labs/week$w/README.md)"
+      else
+        echo "  week$w: not built"
+      fi
+    done
+    ;;
+  *)
+    echo "usage: $0 {up <week>|down <week|all>|ps <week>|status}" >&2
+    exit 1
+    ;;
+esac

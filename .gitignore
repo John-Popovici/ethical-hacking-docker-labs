@@ -11,3 +11,18 @@ __pycache__/
 # Offline image packs
 images/
 dist/
+
+# Generated week 8 solver/recon outputs
+labs/week8/lab-files/users.txt
+labs/week8/lab-files/passwords.txt
+labs/week8/lab-files/hydra.out
+labs/week8/lab-files/salary_dec2003.csv*
+answers/
+# Runtime files created by mounted containers
+labs/week1/data/.Xauthority
+labs/week1/data/.cache/
+labs/week1/data/.config/
+labs/week1/data/shared_folder
+labs/week7/config/*
+!labs/week7/config/.gitkeep
+labs/week10/exploits/vuln
